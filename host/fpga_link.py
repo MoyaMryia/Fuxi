@@ -490,6 +490,64 @@ def queue(port, baud, k1=100, k2=100, w=16, rows=8, q=0.35, batches=4000):
     print("QUEUE REPLAY DONE")
 
 
+def gaps(port, baud):
+    """The four quantities the report asks for but never gives: exit-head cost,
+    weight traffic, deep-weight swap-in, and the real per-wave cost K."""
+    import time
+    import numpy as np
+    lk = Link(port, baud)
+    FCLK = 50e6
+    rng = np.random.default_rng(11)
+    KDST = 32
+
+    def load(n, kd):
+        W = rng.integers(0, 256, size=(kd, 8), dtype=np.int64)
+        A = rng.integers(0, 256, size=(n, KDST), dtype=np.int64)
+        t0 = time.perf_counter()
+        for k in range(kd):
+            lk.wload(k & 0xFF, list(W[k]))
+        t1 = time.perf_counter()
+        for r in range(n):
+            for wd in range(kd // 8):
+                lk.aload(r * (KDST // 8) + wd, list(A[r][wd * 8:(wd + 1) * 8]))
+        return t1 - t0
+
+    print("=== 1/4 exit head (gate): one dot product per token over the hidden tile ===")
+    print(f"{'n':>3} {'kd':>3} {'gate cyc':>9} {'cyc/row':>8} {'layer wave K=100':>17} {'gate/layer':>11}")
+    for n, kd in ((8, 32), (16, 32), (32, 32)):
+        load(n, kd)
+        cyc = lk.gemm(n, kd)
+        print(f"{n:3d} {kd:3d} {cyc:9d} {cyc/n:8.1f} {100:17d} {cyc/n/100*100:10.0f}%")
+
+    print()
+    print("=== 2/4 weight traffic vs compute: load one layer's weights, then use them ===")
+    print(f"{'kd':>3} {'wload cycles':>13} {'compute n=16':>13} {'ratio':>7} {'verdict':>22}")
+    for kd in (8, 16, 32, 64):
+        secs = load(16, kd)
+        wcyc = secs * FCLK
+        ccyc = lk.gemm(16, kd)
+        print(f"{kd:3d} {wcyc:13.0f} {ccyc:13d} {wcyc/ccyc:7.2f} "
+              f"{'weight-bound' if wcyc > ccyc else 'compute-bound':>22}")
+
+    print()
+    print("=== 3/4 deep-weight swap-in: does it fit inside one wave? ===")
+    print(f"{'kd':>3} {'swap-in cyc':>12} {'waves at K=100':>15} {'worth it':>10}")
+    for kd in (8, 16, 32, 64):
+        secs = load(16, kd)
+        wcyc = secs * FCLK
+        print(f"{kd:3d} {wcyc:12.0f} {wcyc/100:15.2f} "
+              f"{'no' if wcyc > 100 else 'yes':>10}")
+
+    print()
+    print("=== 4/4 real K: per-wave cost of an actually mapped operator (GEMM engine) ===")
+    print(f"{'kd':>3} {'n':>3} {'cyc':>6} {'cyc/row = K_real':>17}")
+    for kd in (8, 16, 32, 64):
+        load(16, kd)
+        cyc = lk.gemm(16, kd)
+        print(f"{kd:3d} {16:3d} {cyc:6d} {cyc/16:17.1f}")
+    lk.close()
+    print("GAPS DONE")
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyUSB0")
@@ -502,6 +560,7 @@ if __name__ == "__main__":
     ap.add_argument("--dual", action="store_true")
     ap.add_argument("--gemm", action="store_true")
     ap.add_argument("--gemm-matrix", action="store_true")
+    ap.add_argument("--gaps", action="store_true")
     ap.add_argument("--join", action="store_true", help="stream B joins late")
     ap.add_argument("--queue", action="store_true", help="replay a mixed-depth queue")
     ap.add_argument("--diagram", action="store_true")
@@ -523,6 +582,8 @@ if __name__ == "__main__":
         sys.exit(gemm_test(a.port, a.baud))
     elif a.gemm_matrix:
         sys.exit(gemm_matrix(a.port, a.baud))
+    elif a.gaps:
+        gaps(a.port, a.baud)
     elif a.join:
         join(a.port, a.baud)
     elif a.queue:

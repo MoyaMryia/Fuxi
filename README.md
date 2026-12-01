@@ -49,6 +49,10 @@ python3 host/fpga_link.py --baud 921600 --gemm-matrix   # 换映射不改语义
 python3 host/fpga_link.py --baud 921600 --diagram       # 共驻相图
 ```
 
+## 四项缺口
+
+出口头每行 40 拍（`kd=32`，占一层波前的 40%，随 `kd` 增长而接近 100%）。权重装载分两条通路：片上 `⌈N_PE/BW⌉`（16–256 拍），链路约 10⁶ 拍/层。深层权重换入即便走片上通路也要 16–256 拍，走链路则远超一次波前。真实 `K` 是映射结果，实测 16–72 拍，不是固定值。
+
 ## 两条实验结论
 
 B 流晚进场（`b_delay`，板上实测）：`T = fill + max(wA, d+wB)·K + (d>0)·fill`。延迟每加一个波前就多付一拍的钱，第一次延迟还要再付一次填充，四组逐点吻合。
@@ -86,6 +90,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | `docs/cgra-mapping/README.md` | 成本模型、判据与记录索引 |
 | `reports/2026-12-02-cgra-mapping-bench/RESULTS.md` | 实测数据与平台参数 |
 | `reports/2026-12-02-late-join-and-queue/RESULTS.md` | 晚进场与队列回放 |
+| `reports/2026-12-02-four-gaps/RESULTS.md` | 出口头、权重流量、换入与真实 K |
 
 ## 许可
 
