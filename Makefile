@@ -6,7 +6,7 @@ TBS  := tb/serial_tb.v
 include flow/week.mk
 
 # src/link_pkg.vh carries the baud divider -> rebuild the bitstream when it changes
-$(BIT): link_pkg.vh
+$(BIT): src/link_pkg.vh
 
 # host side
 talk:

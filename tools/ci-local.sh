@@ -45,7 +45,7 @@ stage_hdl() {
         echo "hdl 检查跳过：未安装 verilator"
         return 0
     fi
-    verilator --lint-only -Wall --language 1364-2005 -Wno-fatal \
+    verilator --lint-only -Wall --language 1364-2005 -Wno-fatal -Isrc \
         --top-module serial_top \
         src/uart_tx.v src/uart_rx.v src/slip_rx.v src/pe_array.v src/gemm_eng.v src/serial_top.v
     echo "hdl 检查：通过"

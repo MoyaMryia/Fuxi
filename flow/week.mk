@@ -74,7 +74,7 @@ sim: sync
 	@set -o pipefail; $(FLOW)/runsim.sh "$(SRCS)" $(TBS) 2>&1 | tee $(BUILD)/sim.log
 
 lint:
-	@verilator --lint-only -Wall --language 1364-2005 -Wno-fatal -Wno-DECLFILENAME --top-module $(TOP) $(SRCS) \
+	@verilator --lint-only -Wall --language 1364-2005 -Wno-fatal -Wno-DECLFILENAME -Isrc --top-module $(TOP) $(SRCS) \
 	    && echo "lint: clean"
 
 wave:

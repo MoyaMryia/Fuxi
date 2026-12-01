@@ -31,8 +31,8 @@ create_project -family $family -device $device $name proj
 foreach f $srcs { add_files $root/$f }
 add_files $root/$adc          ;# so the generated .al also records the constraint
 
-# analyzes every .v in the project root (not recursive -- tb/ is ignored)
-analyze -dir $root
+# analyzes every .v in src/ (not recursive -- tb/ is ignored)
+analyze -dir $root/src
 top_module $top
 
 import_device $dbfile -package $device

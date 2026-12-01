@@ -17,7 +17,7 @@
 //   0 CTRL  [0]=start [1]=mode(0=pad to W, 1=wave-quantised)
 //   1 N rows   2 K cycles/wave   3 STATUS [0]=busy [1]=done
 //   4 CYCLES (RO)   5 ACCSUM (RO)   6..15 scratch
-`include "src/link_pkg.vh"
+`include "link_pkg.vh"
 
 module serial_top #(
     parameter PORCLKS = 500000,
