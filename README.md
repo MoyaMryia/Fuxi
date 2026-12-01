@@ -1,41 +1,85 @@
 # Fuxi
 
-研究文档仓。当前只有仓库骨架、文档检查与 CI，课题内容按后续讨论补充。
+伏羲：面向动态深度的波前阵列（CGRA）实现与映射评估。
 
-## 目录约定
+当前实现为一块 ANLOGIC EG4S20 上的 16 × 16 八位 PE 阵列，带二维 mesh 互联、每 PE 微指令 RAM、
+配置装载通路与可真值校验的 GEMM，通过板载 CH340 串口与主机交互。
+
+**Fuxi** is a wavefront (CGRA) implementation for dynamic-depth workloads, evaluated on an
+ANLOGIC EG4S20. It provides a 16 × 16 8-bit PE array with a 2-D mesh, per-PE microinstruction
+RAM, a bandwidth-configurable context loader and a verifiable 8-bit GEMM over a framed UART link.
+
+## 目录
 
 | 目录 | 内容 |
 | --- | --- |
-| `docs/` | 长期维护的说明、索引与课题文档 |
-| `reports/` | 带日期的记录，只跟踪 Markdown |
-| `tools/` | 检查与安装脚本 |
-| `.claude/`、`CLAUDE.md` | 拒绝在 Claude Code 下工作的阻断配置与声明 |
+| `src/` | RTL：串口、SLIP 分帧、PE 阵列、GEMM、顶层 |
+| `tb/` | Verilator 自检 testbench |
+| `constraints/` | 引脚约束（`pins.adc`） |
+| `flow/` | 综合/下载脚本与共用 Makefile 片段（Tang Dynasty） |
+| `host/` | 主机侧脚本：分帧协议、实验入口 |
+| `docs/` | 长期维护的说明与索引 |
+| `reports/` | 带日期的实测记录 |
+| `tools/` | 仓库检查脚本 |
 
-## 检查
-
-安装 hook：
+## 构建与运行
 
 ```bash
-tools/install-hooks.sh
+make lint     # verilator 静态检查
+make sim      # 自检 testbench，必须打印 ALL PASS
+make bit      # 综合 + 布局布线 + 生成比特流
+make prog     # 经板载 USB-JTAG 下载
+make report   # 引脚与面积报告
 ```
 
-运行检查：
+依赖：Verilator 5.x（仿真与 lint）、Tang Dynasty 5.6（`/opt/td`，综合与下载）、Python 3 + pyserial（主机）。
+
+主机侧实验：
+
+```bash
+python3 host/fpga_link.py --baud 921600 --selftest      # 链路与语义
+python3 host/fpga_link.py --baud 921600 --tn            # 波前量化
+python3 host/fpga_link.py --baud 921600 --mesh          # 传输填充
+python3 host/fpga_link.py --baud 921600 --cfg           # 配置装载带宽
+python3 host/fpga_link.py --baud 921600 --optw          # 最优映射宽度
+python3 host/fpga_link.py --baud 921600 --pack          # 打包收益
+python3 host/fpga_link.py --baud 921600 --dual          # 双流共驻
+python3 host/fpga_link.py --baud 921600 --gemm          # 真值校验
+python3 host/fpga_link.py --baud 921600 --gemm-matrix   # 换映射不改语义
+python3 host/fpga_link.py --baud 921600 --diagram       # 共驻相图
+```
+
+## 代价模型
+
+单流 `T = (w-1)+(h-1) + ⌈n/w⌉·K`；双流共驻每个共享波前按 `max(K_A,K_B)` 计费；
+配置装载 `R = ⌈N_PE/BW_cfg⌉`。三项均在板上逐点核对。
+
+## 资源占用
+
+| 项 | 值 |
+| --- | --- |
+| LUT | 10064 / 19600（51.4%） |
+| FF | 2873 / 19600 |
+| DSP | 14 / 29 |
+| 主频 | 50 MHz |
+
+## 检查
 
 ```bash
 tools/ci-local.sh repo      # 仓库卫生：体积上限、索引与忽略规则一致
 tools/ci-local.sh docs      # Markdown 结构与链接检查
+tools/ci-local.sh hdl       # Verilator lint（无 verilator 时跳过）
 tools/ci-local.sh all       # 依次运行全部阶段
-tools/ci-local.sh --staged  # 提交前检查，pre-commit hook 调用
 ```
-
-CI 运行 repo 与 docs 两个阶段，命令与本地 pre-commit 相同。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | 代理与提交者的工作约定 |
+| `docs/cgra-mapping/README.md` | 成本模型、判据与记录索引 |
+| `reports/2026-12-02-cgra-mapping-bench/RESULTS.md` | 实测数据与平台参数 |
 
 ## 许可
 
-GPL-3.0，见 [LICENSE](LICENSE)。
+见 [LICENSE](LICENSE)。

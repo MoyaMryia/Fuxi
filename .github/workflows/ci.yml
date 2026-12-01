@@ -23,8 +23,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # 检查命令只在 tools/ci-local.sh 中定义，本地 pre-commit hook 调用同一脚本。
+      - name: 安装 Verilator
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends verilator
       - name: 仓库卫生
         run: bash tools/ci-local.sh repo
+      - name: RTL lint
+        run: bash tools/ci-local.sh hdl
       - name: 文档检查
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

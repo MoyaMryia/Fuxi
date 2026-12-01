@@ -40,6 +40,17 @@ stage_repo() {
     echo "仓库卫生：通过（$(git ls-files | wc -l) 个跟踪文件）" >&2
 }
 
+stage_hdl() {
+    if ! command -v verilator >/dev/null 2>&1; then
+        echo "hdl 检查跳过：未安装 verilator"
+        return 0
+    fi
+    verilator --lint-only -Wall --language 1364-2005 -Wno-fatal \
+        --top-module serial_top \
+        src/uart_tx.v src/uart_rx.v src/slip_rx.v src/pe_array.v src/gemm_eng.v src/serial_top.v
+    echo "hdl 检查：通过"
+}
+
 stage_docs() {
     python3 tools/lint_docs.py "$@"
 }
@@ -47,6 +58,7 @@ stage_docs() {
 run_stage() {
     case "$1" in
         repo) stage_repo ;;
+        hdl)  stage_hdl ;;
         docs) shift; stage_docs "$@" ;;
         *) echo "未知阶段：$1" >&2; exit 2 ;;
     esac
@@ -58,12 +70,13 @@ staged() {
     [ -n "$changed" ] || exit 0
 
     stage_repo
+    stage_hdl
     # 文档阶段只读暂存区内容，工作区可以保持脏。
     stage_docs --staged
 }
 
 case "${1:---staged}" in
     --staged) staged ;;
-    all) for s in repo docs; do echo "== $s ==" >&2; run_stage "$s"; done ;;
+    all) for s in repo hdl docs; do echo "== $s ==" >&2; run_stage "$s"; done ;;
     *) run_stage "$@" ;;
 esac

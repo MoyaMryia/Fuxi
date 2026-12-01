@@ -1,6 +1,12 @@
 # 构建与本地产物
 /build/
 /dist/
+sim/
+obj_dir/
+*.bit
+*.vcd
+*.o
+*.so
 __pycache__/
 *.py[cod]
 
@@ -17,8 +23,3 @@ Thumbs.db
 *.log
 logs/
 local/
-
-# 证据文件默认不入库，仅在正文按文件名引用时白名单化。
-reports/**/*.png
-reports/**/*.json
-reports/**/*.pdf
