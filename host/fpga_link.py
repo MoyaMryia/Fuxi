@@ -548,6 +548,35 @@ def gaps(port, baud):
     lk.close()
     print("GAPS DONE")
 
+def p99(port, baud, B=32, q=0.35, w=16, rows=8, k1=100, k2=100, batches=3000):
+    """ONLINE: every batch is really executed on the board and its true cycle
+    count is recorded; p99 is computed from those measured cycles, not a model."""
+    import random
+    lk = Link(port, baud)
+    lk.ping()
+    rnd = random.Random(7)
+    base = lk.run(1, B, k1, w, rows, 0, 0) + lk.run(1, B, k2, w, rows, 0, 0)
+    cyc, ns = [], []
+    for _ in range(batches):
+        n = sum(1 for _ in range(B) if rnd.random() < q)
+        t = lk.run(1, B, k1, w, rows, 0, 0) + (lk.run(1, n, k2, w, rows, 0, 0) if n else 0)
+        cyc.append(t)
+        ns.append(n)
+    lk.close()
+    s = sorted(cyc)
+    pick = lambda p: s[min(len(s) - 1, int(p * len(s)))]
+    mean = sum(cyc) / len(cyc)
+    zero = sum(1 for t in cyc if t >= 0.98 * base) / len(cyc)
+    print(f"ONLINE, every batch executed on the board: B={B} w={w} q={q} K={k1}/{k2} n={batches}")
+    print(f"survivors: mean {sum(ns)/len(ns):.1f}  min {min(ns)}  max {max(ns)}")
+    print(f"no-exit baseline (measured) = {base}")
+    print(f"{'':8} {'cycles':>8} {'gain':>7}")
+    for name, v in (("mean", mean), ("p50", pick(0.50)), ("p90", pick(0.90)),
+                    ("p99", pick(0.99)), ("max", s[-1])):
+        print(f"{name:8} {v:8.0f} {(1-v/base)*100:6.1f}%")
+    print(f"batches with <2% gain: {zero*100:4.1f}%")
+    print("P99 MEASURED")
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyUSB0")
@@ -560,6 +589,7 @@ if __name__ == "__main__":
     ap.add_argument("--dual", action="store_true")
     ap.add_argument("--gemm", action="store_true")
     ap.add_argument("--gemm-matrix", action="store_true")
+    ap.add_argument("--p99", action="store_true")
     ap.add_argument("--gaps", action="store_true")
     ap.add_argument("--join", action="store_true", help="stream B joins late")
     ap.add_argument("--queue", action="store_true", help="replay a mixed-depth queue")
@@ -582,6 +612,8 @@ if __name__ == "__main__":
         sys.exit(gemm_test(a.port, a.baud))
     elif a.gemm_matrix:
         sys.exit(gemm_matrix(a.port, a.baud))
+    elif a.p99:
+        p99(a.port, a.baud)
     elif a.gaps:
         gaps(a.port, a.baud)
     elif a.join:
