@@ -1,0 +1,415 @@
+// serial_top - framed, binary-safe host link + a T(n) probe array  (v3)
+//
+//   clk      50 MHz   (R7)
+//   uart_rx  F12      CH340 TXD -> FPGA
+//   uart_tx  D12      FPGA -> CH340 RXD
+//
+// Frame (SLIP): 0xC0 | cmd | len | payload[len] | crc8 | 0xC0
+//   0xC0/0xDB in the body are escaped as 0xDB 0xDC / 0xDB 0xDD.
+//   crc8 = poly 0x07 over cmd, len, payload.
+//
+//   0x01 PING  -                    -> 0x81  -          "0003"
+//   0x10 WR    addr,d0..d3          -> 0x90  addr
+//   0x11 RD    addr                 -> 0x91  addr,d0..d3
+//   0x20 RUN   mode,n,k             -> 0xA0  cycles(4)   blocks until done
+//
+// Register map (probe array: W=8 lanes, one 16x16 MAC per lane, per cycle)
+//   0 CTRL  [0]=start [1]=mode(0=pad to W, 1=wave-quantised)
+//   1 N rows   2 K cycles/wave   3 STATUS [0]=busy [1]=done
+//   4 CYCLES (RO)   5 ACCSUM (RO)   6..15 scratch
+`include "src/link_pkg.vh"
+
+module serial_top #(
+    parameter PORCLKS = 500000,
+    parameter BITCLKS = CFG_BITCLKS
+) (
+    input  wire       clk,
+    input  wire       uart_rx,
+    output wire       uart_tx,
+    output wire [7:0] led
+);
+    // ---------------- power-on reset ----------------
+    reg [19:0] por_cnt;
+    reg        rst;
+    always @(posedge clk) begin
+        if (por_cnt == PORCLKS[19:0]) rst <= 1'b0;
+        else begin por_cnt <= por_cnt + 20'd1; rst <= 1'b1; end
+    end
+
+    // ---------------- uart ----------------
+    wire [7:0] rx_data;
+    wire       rx_valid;
+    wire       tx_busy;
+    reg  [7:0] tx_data;
+    reg        tx_send;
+
+    uart_rx #(.BITCLKS(BITCLKS)) u_rx (
+        .clk(clk), .rst(rst), .rx(uart_rx), .data(rx_data), .valid(rx_valid)
+    );
+    uart_tx #(.BITCLKS(BITCLKS)) u_tx (
+        .clk(clk), .rst(rst), .data(tx_data), .send(tx_send), .tx(uart_tx), .busy(tx_busy)
+    );
+
+    // ---------------- slip decode ----------------
+    wire [7:0] sb;
+    wire       sb_valid, sb_end;
+    slip_rx u_slip (
+        .clk(clk), .rst(rst), .b(rx_data), .b_valid(rx_valid),
+        .out(sb), .out_valid(sb_valid), .frame_end(sb_end)
+    );
+
+    // ---------------- crc8 ----------------
+    function [7:0] crc8;
+        input [7:0] c;
+        input [7:0] d;
+        integer k;
+        reg [7:0] t;
+        begin
+            t = c ^ d;
+            for (k = 0; k < 8; k = k + 1)
+                t = t[7] ? ((t << 1) ^ 8'h07) : (t << 1);
+            crc8 = t;
+        end
+    endfunction
+
+    // ---------------- register file (declared before use) ----------------
+    reg [31:0] regs [0:15];
+
+    // ---------------- signals used by the pe_array / gemm instances ----------------
+    wire        pa_busy;
+    wire [31:0] pa_cyc, pa_remaps, pa_rcfg, pa_macs, pa_fill, pa_acc;
+    reg  [31:0] cfg_cycles_snap;
+    reg         g_w_we, g_a_we, g_start;
+    reg         g_wset_we;
+    reg         g_cfg_we, g_ld_start;
+    reg  [10:0] g_cfg_addr;
+    reg  [7:0]  g_cfg_data;
+    reg  [4:0]  g_ld_bw;
+    reg  [1:0]  g_ld_ctx;
+    wire        g_ld_busy;
+    wire [31:0] g_ld_cycles, g_ctx_words;
+    reg  [9:0]  g_wset_addr;
+    reg  [7:0]  g_wset_data;
+    reg  [4:0]  g_w_addr;
+    reg  [63:0] g_w_din;
+    reg  [6:0]  g_a_word;
+    reg  [63:0] g_a_din;
+    reg  [31:0] g_n, g_kd;
+    reg  [3:0]  g_w;
+    wire [7:0]  g_rbase;
+    wire        g_done;
+    wire [31:0] g_cyc, g_macs;
+    reg        disp, w_run, busy_d, g_wait, g_ld_pending, g_ld_seen;
+
+    // ---------------- PE array (w x h, measured config cost) ----------------
+    reg         run_pulse;
+
+    pe_array #(.AW(16), .AH(16), .CFG_CLKS(4)) u_pe (
+        .clk(clk), .rst(rst),
+        .start(run_pulse),
+        .mode(regs[0][1]),
+        .remap_en(regs[0][2]),
+        .refill(regs[14][0]),
+        .wset_we(g_wset_we),
+        .wset_addr(g_wset_addr),
+        .wset_data(g_wset_data),
+        .cfg_we(g_cfg_we), .cfg_addr(g_cfg_addr), .cfg_data(g_cfg_data),
+        .ld_start(g_ld_start), .ld_bw(g_ld_bw), .ld_ctx(g_ld_ctx),
+        .ld_busy(g_ld_busy), .ld_cycles(g_ld_cycles), .ctx_sel(regs[14][1]),
+        .ctx_words(g_ctx_words),
+        .dual(regs[0][3]),
+        .n(regs[1]),
+        .n_b(regs[11]),
+        .w_a(regs[12][5:0]),
+        .k(regs[2]),
+        .k_b(regs[13]),
+        .width(regs[6][5:0]),
+        .rows(regs[9][4:0]),
+        .busy(pa_busy),
+        .done(),
+        .cyc_out(pa_cyc),
+        .remap_cnt(pa_remaps),
+        .remap_clks(pa_rcfg),
+        .macs_out(pa_macs),
+        .fill_out(pa_fill),
+        .acc_sum(pa_acc)
+    );
+
+    // ---------------- real GEMM engine ----------------
+    wire [127:0] g_rd4;
+
+    assign g_rbase = {f_pl[0][4:0], 3'b000} + {6'd0, f_pl[1][1:0], 2'b00};
+
+    gemm_eng #(.NROW(32), .KD(32)) u_gemm (
+        .clk(clk), .rst(rst),
+        .w_we(g_w_we), .w_addr(g_w_addr), .w_din(g_w_din),
+        .a_we(g_a_we), .a_word(g_a_word), .a_din(g_a_din),
+        .start(g_start), .n(g_n), .kd(g_kd), .width(g_w),
+        .busy(), .done(g_done), .cycles(g_cyc), .macs(g_macs),
+        .r_base(g_rbase), .r_dout4(g_rd4)
+    );
+
+    // ---------------- frame / response logic (single driver for regs) ----------------
+    reg [7:0]  f_cmd, f_len, f_pl [0:15], f_pcnt, f_crc;
+    reg [1:0]  f_idx;
+
+    reg [7:0]  r_buf [0:19];
+    reg [4:0]  r_len, r_idx;
+    reg        r_go, s_esc, q_push;
+    reg [7:0]  r_crc, s_escb, q_byte;
+
+    reg [7:0]  txmem [0:63];
+    reg [6:0]  tqw, tqr;
+    wire [6:0] tqocc = tqw - tqr;
+
+    reg [31:0] wave_cnt;
+
+    integer    ri;
+    always @(posedge clk) begin
+        if (rst) begin
+            f_idx  <= 2'd0; f_cmd <= 8'd0; f_len <= 8'd0; f_pcnt <= 8'd0; f_crc <= 8'd0;
+            r_buf[0] <= 8'd0; r_len <= 5'd0; r_idx <= 5'd0; r_go <= 1'b0;
+            s_esc <= 1'b0; q_push <= 1'b0; r_crc <= 8'd0; s_escb <= 8'd0; q_byte <= 8'd0;
+            tqw <= 7'd0; tqr <= 7'd0; disp <= 1'b0; w_run <= 1'b0; busy_d <= 1'b0;
+            wave_cnt <= 32'd0;
+            for (ri = 0; ri < 16; ri = ri + 1) regs[ri] <= 32'd0;
+        end else begin
+            disp      <= 1'b0;
+            // pulses only: g_n / g_kd / g_rbase / g_wait must persist across cycles
+            g_w_we    <= 1'b0;
+            g_wset_we <= 1'b0;
+            g_cfg_we  <= 1'b0;
+            g_ld_start<= 1'b0;
+            g_a_we    <= 1'b0;
+            g_start   <= 1'b0;
+            run_pulse <= 1'b0;      // dispatch below re-asserts it for exactly one cycle
+
+            // ---- frame assembly ----
+            if (sb_valid) begin
+                case (f_idx)
+                    2'd0: begin f_cmd <= sb; f_crc <= crc8(8'd0, sb); f_idx <= 2'd1; end
+                    2'd1: begin f_len <= sb; f_crc <= crc8(f_crc, sb); f_pcnt <= 8'd0;
+                                f_idx <= (sb == 8'd0) ? 2'd3 : 2'd2; end
+                    2'd2: begin
+                        f_pl[f_pcnt[3:0]] <= sb;
+                        f_crc  <= crc8(f_crc, sb);
+                        f_pcnt <= f_pcnt + 8'd1;
+                        if (f_pcnt + 8'd1 == f_len) f_idx <= 2'd3;
+                    end
+                    default: begin
+                        if (sb == f_crc) disp <= 1'b1;
+                        f_idx <= 2'd0;
+                    end
+                endcase
+            end
+            if (sb_end) f_idx <= 2'd0;
+
+            g_w_we  <= 1'b0;
+            g_a_we  <= 1'b0;
+            g_start <= 1'b0;
+
+            // ---- dispatch ----
+            if (disp) begin
+                case (f_cmd)
+                    8'h01: begin
+                        r_buf[0] <= 8'h81; r_buf[1] <= 8'd4;
+                        r_buf[2] <= "0"; r_buf[3] <= "0"; r_buf[4] <= "0"; r_buf[5] <= "3";
+                        r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h10: begin
+                        regs[f_pl[0][3:0]] <= {f_pl[4], f_pl[3], f_pl[2], f_pl[1]};
+                        r_buf[0] <= 8'h90; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h11: begin
+                        r_buf[0] <= 8'h91; r_buf[1] <= 8'd5; r_buf[2] <= f_pl[0];
+                        r_buf[3] <= regs[f_pl[0][3:0]][7:0];
+                        r_buf[4] <= regs[f_pl[0][3:0]][15:8];
+                        r_buf[5] <= regs[f_pl[0][3:0]][23:16];
+                        r_buf[6] <= regs[f_pl[0][3:0]][31:24];
+                        r_len <= 5'd7; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h35: begin                        // CFGWR ctx, addr_lo, addr_hi, byte
+                        g_cfg_addr <= {f_pl[2][2:0], f_pl[1]};
+                        g_cfg_data <= f_pl[3];
+                        g_cfg_we   <= 1'b1;
+                        r_buf[0] <= 8'hB5; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[1];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h36: begin                        // CFGLOAD bw, ctx
+                        g_ld_bw    <= f_pl[0][4:0];
+                        g_ld_ctx   <= f_pl[1][1:0];
+                        g_ld_start   <= 1'b1;
+                        g_ld_pending <= 1'b1;      // answer comes from the load-finished path
+                    end
+                    8'h37: begin                        // CTX ctx
+                        regs[14][2:1] <= f_pl[0][1:0];
+                        r_buf[0] <= 8'hB7; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h34: begin                        // WREG  pe_addr, byte
+                        g_wset_addr <= {2'd0, f_pl[0]};
+                        g_wset_data <= f_pl[1];
+                        g_wset_we   <= 1'b1;
+                        r_buf[0] <= 8'hB4; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h30: begin                        // WLOAD  k, b0..b7
+                        g_w_addr <= f_pl[0][4:0];
+                        g_w_din  <= {f_pl[8], f_pl[7], f_pl[6], f_pl[5],
+                                     f_pl[4], f_pl[3], f_pl[2], f_pl[1]};
+                        g_w_we   <= 1'b1;
+                        r_buf[0] <= 8'hB0; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h31: begin                        // ALOAD  word, b0..b7
+                        g_a_word <= f_pl[0][6:0];
+                        g_a_din  <= {f_pl[8], f_pl[7], f_pl[6], f_pl[5],
+                                     f_pl[4], f_pl[3], f_pl[2], f_pl[1]};
+                        g_a_we   <= 1'b1;
+                        r_buf[0] <= 8'hB1; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h32: begin                        // GEMM n, kd
+                        g_n      <= {24'd0, f_pl[0]};
+                        g_kd     <= {24'd0, f_pl[1]};
+                        g_w      <= f_pl[2][3:0];
+                        g_start  <= 1'b1;
+                        g_wait   <= 1'b1;
+                    end
+                    8'h33: begin                        // RESP row, half
+                        r_buf[0] <= 8'h93; r_buf[1] <= 8'd16;
+                        r_buf[2]  <= g_rd4[7:0];   r_buf[3]  <= g_rd4[15:8];
+                        r_buf[4]  <= g_rd4[23:16]; r_buf[5]  <= g_rd4[31:24];
+                        r_buf[6]  <= g_rd4[39:32]; r_buf[7]  <= g_rd4[47:40];
+                        r_buf[8]  <= g_rd4[55:48]; r_buf[9]  <= g_rd4[63:56];
+                        r_buf[10] <= g_rd4[71:64]; r_buf[11] <= g_rd4[79:72];
+                        r_buf[12] <= g_rd4[87:80]; r_buf[13] <= g_rd4[95:88];
+                        r_buf[14] <= g_rd4[103:96]; r_buf[15] <= g_rd4[111:104];
+                        r_buf[16] <= g_rd4[119:112]; r_buf[17] <= g_rd4[127:120];
+                        r_len <= 5'd18; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h21: begin                       // RUN2: nA,nB,k(2),wa,rows,remap,kb(2)
+                        regs[0][1] <= 1'b1;
+                        regs[0][2] <= f_pl[5][0];
+                        regs[0][3] <= 1'b1;
+                        regs[1]    <= {24'd0, f_pl[0]};
+                        regs[11]   <= {24'd0, f_pl[1]};
+                        regs[2]    <= {16'd0, f_pl[3], f_pl[2]};
+                        regs[12]   <= {27'd0, f_pl[4][4:0]};
+                        regs[9]    <= {24'd0, f_pl[5]};
+                        regs[13]   <= {16'd0, f_pl[8], f_pl[7]};
+                        regs[6]    <= 32'd16;
+                        run_pulse  <= 1'b1;
+                        w_run      <= 1'b1;
+                    end
+                    8'h20: begin                       // RUN mode,n,k(2),width,rows,remap
+                        regs[0][1] <= f_pl[0][0];
+                        regs[0][2] <= f_pl[6][0];
+                        regs[0][3] <= 1'b0;
+                        regs[1]    <= {24'd0, f_pl[1]};
+                        regs[2]    <= {16'd0, f_pl[3], f_pl[2]};
+                        regs[13]   <= {16'd0, f_pl[3], f_pl[2]};
+                        regs[6]    <= {24'd0, f_pl[4]};
+                        regs[9]    <= {24'd0, f_pl[5]};
+                        regs[14]   <= {31'd0, f_pl[7][0]};
+                        run_pulse  <= 1'b1;
+                        w_run      <= 1'b1;
+                    end
+                    default: begin
+                        r_buf[0] <= 8'hFF; r_buf[1] <= 8'd1; r_buf[2] <= f_cmd;
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                endcase
+            end
+
+            // ---- RUN bookkeeping: start pulse, wait for done, then answer ----
+            if (w_run && busy_d && !pa_busy) begin
+                regs[3][1] <= 1'b1;
+                regs[4]    <= pa_cyc;
+                regs[5]    <= pa_acc;
+                regs[7]    <= pa_remaps;
+                regs[8]    <= pa_rcfg;
+                regs[10]   <= pa_macs;
+                regs[15]   <= pa_fill;
+                r_buf[0] <= regs[0][3] ? 8'hA1 : 8'hA0; r_buf[1] <= 8'd4;
+                r_buf[2] <= pa_cyc[7:0];
+                r_buf[3] <= pa_cyc[15:8];
+                r_buf[4] <= pa_cyc[23:16];
+                r_buf[5] <= pa_cyc[31:24];
+                r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
+                w_run <= 1'b0;
+            end
+            if (g_ld_busy) g_ld_seen <= 1'b1;
+            if (g_ld_pending && g_ld_seen && !g_ld_busy) begin
+                r_buf[0] <= 8'hA3; r_buf[1] <= 8'd4;
+                r_buf[2] <= g_ld_cycles[7:0];   r_buf[3] <= g_ld_cycles[15:8];
+                r_buf[4] <= g_ld_cycles[23:16]; r_buf[5] <= g_ld_cycles[31:24];
+                r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
+                g_ld_pending <= 1'b0;
+            g_ld_seen    <= 1'b0;
+            end
+            if (g_wait && g_done) begin
+                r_buf[0] <= 8'hA2; r_buf[1] <= 8'd4;
+                r_buf[2] <= g_cyc[7:0];   r_buf[3] <= g_cyc[15:8];
+                r_buf[4] <= g_cyc[23:16]; r_buf[5] <= g_cyc[31:24];
+                r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
+                g_wait <= 1'b0;
+            end
+            if (w_run) wave_cnt <= wave_cnt + 32'd1;
+            busy_d     <= pa_busy;
+            regs[3][0] <= pa_busy;
+
+            // ---- sender ----
+            q_push <= 1'b0;
+            if (r_go) begin
+                if (s_esc) begin
+                    if (tqocc < 7'd58) begin q_byte <= s_escb; q_push <= 1'b1; s_esc <= 1'b0; end
+                end else if (tqocc < 7'd58) begin
+                    if (r_idx < r_len) begin
+                        if (r_buf[r_idx] == SLIP_END) begin
+                            q_byte <= SLIP_ESC; q_push <= 1'b1; s_escb <= SLIP_TEND; s_esc <= 1'b1;
+                        end else if (r_buf[r_idx] == SLIP_ESC) begin
+                            q_byte <= SLIP_ESC; q_push <= 1'b1; s_escb <= SLIP_TESC; s_esc <= 1'b1;
+                        end else begin
+                            q_byte <= r_buf[r_idx]; q_push <= 1'b1;
+                        end
+                        r_crc <= (r_idx == 5'd0) ? crc8(8'd0, r_buf[0]) : crc8(r_crc, r_buf[r_idx]);
+                        r_idx <= r_idx + 5'd1;
+                    end else if (r_idx == r_len) begin
+                        // the crc byte must be escaped like any other body byte
+                        if (r_crc == SLIP_END) begin
+                            q_byte <= SLIP_ESC; q_push <= 1'b1; s_escb <= SLIP_TEND; s_esc <= 1'b1;
+                        end else if (r_crc == SLIP_ESC) begin
+                            q_byte <= SLIP_ESC; q_push <= 1'b1; s_escb <= SLIP_TESC; s_esc <= 1'b1;
+                        end else begin
+                            q_byte <= r_crc; q_push <= 1'b1;
+                        end
+                        r_idx <= r_idx + 5'd1;
+                    end else begin
+                        q_byte <= SLIP_END; q_push <= 1'b1;
+                        r_go <= 1'b0; r_idx <= 5'd0;
+                    end
+                end
+            end
+
+            // ---- tx queue ----
+            if (q_push && tqocc < 7'd60) begin
+                txmem[tqw[5:0]] <= q_byte;
+                tqw <= tqw + 7'd1;
+            end
+            tx_send <= 1'b0;
+            if (tqocc > 7'd0 && !tx_busy && !tx_send) begin
+                tx_data <= txmem[tqr[5:0]];
+                tx_send <= 1'b1;
+            end
+            if (tx_send) tqr <= tqr + 7'd1;
+        end
+    end
+
+    // ---------------- debug leds ----------------
+    reg [23:0] hb;
+    always @(posedge clk) hb <= hb + 24'd1;
+    assign led[0]   = hb[23];
+    assign led[7:1] = {4'd0, tqocc[2:0]};
+endmodule
