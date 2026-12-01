@@ -100,6 +100,7 @@ module serial_top #(
     wire        g_done;
     wire [31:0] g_cyc, g_macs;
     reg        disp, w_run, busy_d, g_wait, g_ld_pending, g_ld_seen;
+    reg [15:0] g_bdelay;                // stream B joins after this many waves
 
     // ---------------- PE array (w x h, measured config cost) ----------------
     reg         run_pulse;
@@ -123,6 +124,7 @@ module serial_top #(
         .w_a(regs[12][5:0]),
         .k(regs[2]),
         .k_b(regs[13]),
+        .b_delay(g_bdelay),
         .width(regs[6][5:0]),
         .rows(regs[9][4:0]),
         .busy(pa_busy),
@@ -288,6 +290,12 @@ module serial_top #(
                         r_buf[14] <= g_rd4[103:96]; r_buf[15] <= g_rd4[111:104];
                         r_buf[16] <= g_rd4[119:112]; r_buf[17] <= g_rd4[127:120];
                         r_len <= 5'd18; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h38: begin                       // BDELAY waves(2)  B joins late
+                        g_bdelay <= {f_pl[1], f_pl[0]};
+                        r_buf[0] <= 8'hB8; r_buf[1] <= 8'd2;
+                        r_buf[2] <= f_pl[0]; r_buf[3] <= f_pl[1];
+                        r_len <= 5'd4; r_go <= 1'b1; r_idx <= 5'd0;
                     end
                     8'h21: begin                       // RUN2: nA,nB,k(2),wa,rows,remap,kb(2)
                         regs[0][1] <= 1'b1;

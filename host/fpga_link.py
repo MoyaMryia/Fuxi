@@ -102,6 +102,11 @@ class Link:
         assert c == 0xA1, hex(c)
         return int.from_bytes(p, "little")
 
+    def bdelay(self, waves):
+        c, p = self.xfer(0x38, bytes([waves & 0xFF, (waves >> 8) & 0xFF]))
+        assert c == 0xB8, hex(c)
+        return p[0] | (p[1] << 8)
+
     # ---- real GEMM path ----
     def wload(self, k, word8):
         c, p = self.xfer(0x30, bytes([k]) + bytes(word8))
@@ -436,6 +441,55 @@ def pack(port, baud, k=100, w=16):
     print("packing", "PASS" if all(r[3] <= r[2] for r in rows) else "FAIL")
 
 
+def join(port, baud, k=100, na=32, nb=32, w=16, rows=8):
+    """Stream B joins after d waves, so it must inject its operands again and
+    pays a second mesh fill.  Measured on the board."""
+    lk = Link(port, baud)
+    fill = (w - 1) + (rows - 1)
+    wa, wb = -(-na // 8), -(-nb // (w - 8))
+    print(f"nA={na} nB={nb} lanes=8+{w-8} K={k} fill={fill}")
+    print(f"{'delay':>5} {'wavesA':>6} {'wavesB':>6} {'measured':>9} {'model':>7}")
+    print("   model = fill + max(wA, d+wB)*K + (d>0)*fill")
+    bad = []
+    for d in (0, 1, 2, 4):
+        lk.bdelay(d)
+        c = lk.run2(na, nb, k, 8, rows, 0, k)
+        e = fill + max(wa, d + wb) * k + (fill if d else 0)
+        ok = (c == e)
+        if not ok:
+            bad.append((d, c, e))
+        print(f"{d:5d} {wa:6d} {wb:6d} {c:9d} {e:7d}  {'' if ok else 'MISMATCH'}")
+    lk.bdelay(0)
+    lk.close()
+    print("JOIN", "PASS" if not bad else f"FAIL {bad}")
+
+
+def queue(port, baud, k1=100, k2=100, w=16, rows=8, q=0.35, batches=4000):
+    """REPLAY, not an online measurement: T(n) is measured on the board, then an
+    arrival trace is replayed over that measured table."""
+    import random
+    lk = Link(port, baud)
+    T1 = {B: [lk.run(1, n, k1, w, rows, 0, 0) for n in range(B + 1)] for B in (16, 32, 64, 128)}
+    T2 = {B: [lk.run(1, n, k2, w, rows, 0, 0) for n in range(B + 1)] for B in (16, 32, 64, 128)}
+    lk.close()
+    qtl = lambda xs, p: sorted(xs)[min(len(xs) - 1, int(p * len(xs)))]
+    print(f"REPLAY over measured T(n) (not an online run): w={w} q={q} batches={batches} K={k1}/{k2}")
+    print(f"{'B':>4} {'static':>7} {'mean':>7} {'p50':>6} {'p99':>6} {'mean gain':>10} {'p99 gain':>9} {'no-gain':>8}")
+    for B in (16, 32, 64, 128):
+        rnd = random.Random(7)
+        static = T1[B][B] + T2[B][B]
+        ee = []
+        for _ in range(batches):
+            n = sum(1 for _ in range(B) if rnd.random() < q)
+            ee.append(T1[B][B] + (T2[B][n] if n else 0))
+        mean_ee = sum(ee) / len(ee)
+        zero = sum(1 for t in ee if t >= 0.98 * static) / len(ee)
+        print(f"{B:4d} {static:7d} {mean_ee:7.1f} {qtl(ee,0.50):6d} {qtl(ee,0.99):6d}"
+              f" {(1-mean_ee/static)*100:9.1f}% {(1-qtl(ee,0.99)/static)*100:8.1f}% {zero*100:7.1f}%")
+    print("exit = shallow wave for all + deep waves for survivors; no exit = full path for all")
+    print("QUEUE REPLAY DONE")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyUSB0")
@@ -448,6 +502,8 @@ if __name__ == "__main__":
     ap.add_argument("--dual", action="store_true")
     ap.add_argument("--gemm", action="store_true")
     ap.add_argument("--gemm-matrix", action="store_true")
+    ap.add_argument("--join", action="store_true", help="stream B joins late")
+    ap.add_argument("--queue", action="store_true", help="replay a mixed-depth queue")
     ap.add_argument("--diagram", action="store_true")
     ap.add_argument("--mesh", action="store_true")
     ap.add_argument("--cfg", action="store_true")
@@ -467,6 +523,10 @@ if __name__ == "__main__":
         sys.exit(gemm_test(a.port, a.baud))
     elif a.gemm_matrix:
         sys.exit(gemm_matrix(a.port, a.baud))
+    elif a.join:
+        join(a.port, a.baud)
+    elif a.queue:
+        queue(a.port, a.baud)
     elif a.diagram:
         diagram(a.port, a.baud)
     elif a.mesh:

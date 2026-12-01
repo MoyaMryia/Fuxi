@@ -18,7 +18,7 @@ if [ "${SIM:-verilator}" != "iverilog" ] && command -v verilator >/dev/null 2>&1
     for tb in "$@"; do
         name="$(basename "$tb" .v)"
         if ! verilator --binary --timing --trace --language 1364-2005 \
-                -Wno-fatal -Wno-TIMESCALEMOD --top-module "$name" -Mdir "sim/obj_$name" -o "$name" \
+                -Wno-fatal -Wno-TIMESCALEMOD -Isrc --top-module "$name" -Mdir "sim/obj_$name" -o "$name" \
                 $design "$tb" > "sim/$name.cc" 2>&1; then
             echo "!! COMPILE FAILED  $tb"; sed -n '1,20p' "sim/$name.cc"; fail=1; continue
         fi

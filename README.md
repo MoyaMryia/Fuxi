@@ -49,6 +49,12 @@ python3 host/fpga_link.py --baud 921600 --gemm-matrix   # 换映射不改语义
 python3 host/fpga_link.py --baud 921600 --diagram       # 共驻相图
 ```
 
+## 两条实验结论
+
+B 流晚进场（`b_delay`，板上实测）：`T = fill + max(wA, d+wB)·K + (d>0)·fill`。延迟每加一个波前就多付一拍的钱，第一次延迟还要再付一次填充，四组逐点吻合。
+
+队列回放（在实测 `T(n)` 表上回放，非在线测量）：`B=32`、`w=16`、存活率 0.35 时平均收益 21.9%，p99 收益 0.0%，2.6% 的批次完全没有收益。平均收益不蕴含尾部收益。
+
 ## 代价模型
 
 单流 `T = (w-1)+(h-1) + ⌈n/w⌉·K`；双流共驻每个共享波前按 `max(K_A,K_B)` 计费；
@@ -79,6 +85,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | [AGENTS.md](AGENTS.md) | 代理与提交者的工作约定 |
 | `docs/cgra-mapping/README.md` | 成本模型、判据与记录索引 |
 | `reports/2026-12-02-cgra-mapping-bench/RESULTS.md` | 实测数据与平台参数 |
+| `reports/2026-12-02-late-join-and-queue/RESULTS.md` | 晚进场与队列回放 |
 
 ## 许可
 

@@ -38,6 +38,7 @@ module pe_array #(
     input  wire [31:0] n_b,            // rows of stream B (dual only)
     input  wire [31:0] k,              // cycles per wave for stream A
     input  wire [31:0] k_b,            // cycles per wave for stream B (interference)
+    input  wire [15:0] b_delay,        // stream B joins after this many waves (0 = together)
     input  wire [5:0]  width,          // total lanes in use
     input  wire [5:0]  w_a,            // lanes assigned to stream A
     input  wire [4:0]  rows,
@@ -69,6 +70,9 @@ module pe_array #(
     reg        filled;
     reg [2:0]  st;
     reg [31:0] cyc, j16, ccnt, cfg_words, macs;
+    reg [31:0] wcnt;                    // waves completed so far
+    reg        b_go;                    // stream B is on the array
+    reg        b_join;                  // stream B has not injected yet
     reg [31:0] rcnt, rclks, done_a, done_b, act_a, act_b;
     reg [5:0]  ld_w;
     reg [4:0]  ld_r;
@@ -181,6 +185,9 @@ module pe_array #(
                 remap_clks <= 32'd0;
                 done_a     <= 32'd0;
                 done_b     <= 32'd0;
+                wcnt       <= 32'd0;
+                b_go       <= (b_delay == 16'd0);
+                b_join     <= (b_delay != 16'd0);
                 cfg_words  <= ({26'd0, eff_w} * {27'd0, rows});
                 for (idx = 0; idx < AW*AH; idx = idx + 1) acc[idx] <= 32'd0;
             end else if (busy) begin
@@ -194,6 +201,10 @@ module pe_array #(
                             st <= S_NEXT;
                             filled <= 1'b1;
                             fill_out <= fill_out + fill_cnt + 32'd1;
+                            if (b_join && (wcnt >= {16'd0, b_delay})) begin
+                                b_join <= 1'b0;
+                                b_go   <= 1'b1;
+                            end
                         end
                     end
                     S_NEXT: begin
@@ -206,14 +217,14 @@ module pe_array #(
                         end else if (need_cfg) begin
                             st   <= S_CFG;
                             ccnt <= 32'd0;
-                        end else if (refill && !filled) begin
+                        end else if ((refill && !filled) || (b_join && (wcnt >= {16'd0, b_delay}))) begin
                             st       <= S_FILL;
                             fill_cnt <= 32'd0;
                         end else begin
                             st    <= S_COMP;
                             j16   <= 32'd0;
                             act_a <= lane_count(n,  done_a, lw_a, mode);
-                            act_b <= lane_count(nb, done_b, lw_b, 1'b0);
+                            act_b <= b_go ? lane_count(nb, done_b, lw_b, 1'b0) : 32'd0;
                         end
                     end
                     S_CFG: begin
@@ -252,6 +263,9 @@ module pe_array #(
                             done_a    <= done_a + act_a;
                             done_b    <= done_b + act_b;
                             filled    <= 1'b0;      // next wave needs its own operands
+                            wcnt      <= wcnt + 32'd1;
+                            if (b_join && (wcnt + 32'd1 >= {16'd0, b_delay}))
+                                b_go <= 1'b1;
                         end
                     end
                     default: st <= S_IDLE;
