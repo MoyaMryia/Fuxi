@@ -49,6 +49,10 @@ python3 host/fpga_link.py --baud 921600 --gemm-matrix   # 换映射不改语义
 python3 host/fpga_link.py --baud 921600 --diagram       # 共驻相图
 ```
 
+## 板端真实模型
+
+`host/digits_board.py` 在板上跑完整的 64→32→10 手写数字分类器：int8 权重经串口真实写入 GEMM 引擎，乘加由阵列完成。浮点 98.0%，板上 int8 在 90% 早退率下同为 98.0%，与浮点判定一致 99.7%。297 个样本的阵列计算合计 2.85 ms，装载与回读 98 秒。
+
 ## 真实负载
 
 `host/mnist_ee.py` 在真实 MNIST 上训练带两个出口的三段 MLP，用真实测试集得到退出分布，再逐批在板上执行。平均省 10.6%，p99 省 7.4%；94.8% 的样本在第一个出口退出，但结构上限只有 15.7%，因为第一段 `784×128` 人人要付。
@@ -96,6 +100,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | `reports/2026-12-02-late-join-and-queue/RESULTS.md` | 晚进场与队列回放 |
 | `reports/2026-12-02-four-gaps/RESULTS.md` | 出口头、权重流量、换入与真实 K |
 | `reports/2026-12-02-mnist-early-exit/RESULTS.md` | 真实 MNIST 早退实测 |
+| `reports/2026-12-02-board-digits/RESULTS.md` | 板端 int8 数字识别，权重真实加载 |
 
 ## 许可
 
