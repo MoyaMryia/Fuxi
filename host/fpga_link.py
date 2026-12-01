@@ -24,7 +24,7 @@ def crc8(data, crc=0):
 
 
 class Link:
-    def __init__(self, port="/dev/ttyUSB0", baud=115200, timeout=1.0):
+    def __init__(self, port="/dev/ttyUSB0", baud=921600, timeout=1.0):
         self.ser = serial.Serial(port, baud, timeout=timeout)
         self.ser.reset_input_buffer()
 
@@ -493,7 +493,7 @@ def queue(port, baud, k1=100, k2=100, w=16, rows=8, q=0.35, batches=4000):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyUSB0")
-    ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--tn", action="store_true")
     ap.add_argument("--phase", action="store_true")

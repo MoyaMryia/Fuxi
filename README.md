@@ -37,7 +37,7 @@ make report   # 引脚与面积报告
 主机侧实验：
 
 ```bash
-python3 host/fpga_link.py --baud 921600 --selftest      # 链路与语义
+python3 host/fpga_link.py --selftest  # 默认 921600，与 link_pkg.vh 的 CFG_BITCLKS 一致      # 链路与语义
 python3 host/fpga_link.py --baud 921600 --tn            # 波前量化
 python3 host/fpga_link.py --baud 921600 --mesh          # 传输填充
 python3 host/fpga_link.py --baud 921600 --cfg           # 配置装载带宽
