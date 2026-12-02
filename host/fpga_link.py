@@ -151,6 +151,17 @@ class Link:
         assert c == 0xBB, hex(c)
         return int.from_bytes(p, "little")
 
+    def rvma(self, dst, cnt):
+        c, p = self.xfer(0x39, bytes([dst & 0xFF, (dst >> 8) & 0x1F,
+                                      cnt & 0xFF, (cnt >> 8) & 0x1F]))
+        assert c == 0xB9, hex(c)
+        return int.from_bytes(p, "little")
+
+    def lrdw(self, addr, n):
+        c, p = self.xfer(0x42, bytes([addr & 0xFF, (addr >> 8) & 0x1F, n & 0xFF]))
+        assert c == 0xC2, hex(c)
+        return [int.from_bytes(p[4*i:4*i+4], "little") for i in range(n)]
+
     def pgo(self, count, gap):
         c, p = self.xfer(0x3D, bytes([count & 0xFF, (count >> 8) & 0xF,
                                       gap & 0xFF, (gap >> 8) & 0xFF]))

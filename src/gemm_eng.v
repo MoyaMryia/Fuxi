@@ -25,6 +25,8 @@ module gemm_eng #(
     output reg  [31:0]  cycles,
     output reg  [31:0]  macs,
     input  wire [7:0]   r_base,          // row*8 + half*4
+    input  wire [8:0]   rm_raddr,        // sequential read port for the result DMA
+    output wire [31:0]  rm_rdata,
     output wire [127:0] r_dout4          // four int32 starting at r_base
 );
     reg [63:0] wmem [0:KD-1];
@@ -46,6 +48,10 @@ module gemm_eng #(
     wire  [7:0] a_byte = amem[rrow[4:0]*KD + rk[4:0]];
 
     wire [4:0] col_idx = (pg * width) + sp;            // column within the 8 outputs
+    reg  [31:0] rm_q;
+    always @(posedge clk) rm_q <= rmem[rm_raddr];
+    assign rm_rdata = rm_q;
+
     assign r_dout4 = { rmem[r_base + 8'd3], rmem[r_base + 8'd2],
                        rmem[r_base + 8'd1], rmem[r_base] };
 

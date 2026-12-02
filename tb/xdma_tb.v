@@ -219,6 +219,24 @@ module xdma_tb;
                  {rp[3],rp[2],rp[1],rp[0]}, {rp[7],rp[6],rp[5],rp[4]},
                  {rp[11],rp[10],rp[9],rp[8]}, {rp[15],rp[14],rp[13],rp[12]});
 
+        // ---- reverse DMA: rmem -> lram, then a multi-word read back ----
+        tp[0] = 8'd200; tp[1] = 8'd0; tp[2] = 8'd4; tp[3] = 8'd0;
+        frame_tx(8'h39, 8'd4);
+        frame_rx(rcmd, rlen);
+        $display("TB: rvma -> %02h (4 result words into lram[200..203])", rcmd);
+        $display("INFO lram[200..203] = %08h %08h %08h %08h (expect 1 2 3 4)",
+                 dut.lram[200], dut.lram[201], dut.lram[202], dut.lram[203]);
+        if (dut.lram[200] !== 32'd1) nbad = nbad + 1;
+        if (dut.lram[203] !== 32'd4) nbad = nbad + 1;
+
+        tp[0] = 8'd200; tp[1] = 8'd0; tp[2] = 8'd4;
+        frame_tx(8'h42, 8'd3);
+        frame_rx(rcmd, rlen);
+        $display("TB: lrdw -> %02h len %0d : %02h %02h %02h %02h ...",
+                 rcmd, rlen, rp[0], rp[1], rp[2], rp[3]);
+        if (rlen !== 8'd16) nbad = nbad + 1;
+        if ({rp[3],rp[2],rp[1],rp[0]} !== 32'd1) nbad = nbad + 1;
+
         if (nbad == 0) $display("XDMA TB PASS");
         else $display("XDMA TB FAIL (%0d)", nbad);
         $finish;

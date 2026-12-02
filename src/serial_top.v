@@ -100,7 +100,45 @@ module serial_top #(
     wire        g_done;
     wire [31:0] g_cyc, g_macs;
     reg        disp, w_run, busy_d, g_wait, g_ld_pending, g_ld_seen;
+    reg        rv_pending;
     reg [15:0] g_bdelay;                // stream B joins after this many waves
+
+    // ---------------- reverse DMA: rmem -> lram ----------------
+    reg        rv_go, rv_busy, rv_fin;
+    reg        rv_w_we;
+    reg [12:0] rv_w_addr;
+    reg [31:0] rv_w_data;
+    reg [12:0] rv_dst, rv_cnt, rv_i;
+    reg [1:0]  rv_st;
+    reg [8:0]  rm_raddr;
+    wire [31:0] rm_rdata;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            rv_st <= 2'd0; rv_busy <= 1'b0; rv_fin <= 1'b0;
+            rv_i <= 13'd0; rm_raddr <= 9'd0;
+        end else begin
+            rv_fin <= 1'b0;
+            rv_w_we <= 1'b0;
+            case (rv_st)
+                2'd0: if (rv_go) begin
+                    rv_busy <= 1'b1; rv_i <= 13'd0; rm_raddr <= 9'd0; rv_st <= 2'd1;
+                end
+                2'd1: rv_st <= 2'd2;                       // registered read lands
+                default: begin
+                    rv_st        <= 2'd1;
+                    rv_w_we      <= 1'b1;
+                    rv_w_addr    <= rv_dst + rv_i;
+                    rv_w_data    <= rm_rdata;
+                    rv_i      <= rv_i + 13'd1;
+                    rm_raddr  <= rv_i[8:0] + 9'd1;
+                    if (rv_i + 13'd1 >= rv_cnt) begin
+                        rv_busy <= 1'b0; rv_fin <= 1'b1; rv_st <= 2'd0;
+                    end
+                end
+            endcase
+        end
+    end
 
     // ---------------- on-chip DMA: lram -> engine memories ----------------
     // kind 0 = wmem (32 x 64 bit), kind 1 = amem (32 x 8 bytes).  Two lram words
@@ -134,6 +172,10 @@ module serial_top #(
     wire [12:0] p_lram_waddr, p_lram_raddr;
     wire [31:0] p_lram_wdata;
     reg         rd_pending, rd_p2;
+    reg         dw_pending;              // multi-word read in progress
+    reg  [4:0]  dw_n, dw_i;
+    reg  [12:0] dw_addr;
+    reg  [1:0]  dw_st;
     reg  [12:0] rd_addr;
     reg  [7:0]  areg [0:1023];
     reg         h_areg_we;
@@ -155,9 +197,13 @@ module serial_top #(
     reg  [15:0] p_gap;
     reg         p_go;
 
-    assign lram_we    = p_lram_we | h_lram_we;
-    assign lram_waddr = p_lram_we ? p_lram_waddr : h_lram_waddr;
-    assign lram_wdata = p_lram_we ? p_lram_wdata : h_lram_wdata;
+    assign lram_we    = p_lram_we | h_lram_we | rv_w_we;
+    assign lram_waddr = p_lram_we ? p_lram_waddr
+                      : rv_w_we  ? rv_w_addr
+                      : h_lram_waddr;
+    assign lram_wdata = p_lram_we ? p_lram_wdata
+                      : rv_w_we  ? rv_w_data
+                      : h_lram_wdata;
     assign lram_raddr = p_busy  ? p_lram_raddr
                       : xd_busy ? xd_raddr
                       : h_lram_raddr;
@@ -273,15 +319,16 @@ module serial_top #(
         .a_we(eng_a_we), .a_word(eng_a_word), .a_din(eng_din),
         .start(g_start), .n(g_n), .kd(g_kd), .width(g_w),
         .busy(), .done(g_done), .cycles(g_cyc), .macs(g_macs),
-        .r_base(g_rbase), .r_dout4(g_rd4)
+        .r_base(g_rbase), .r_dout4(g_rd4),
+        .rm_raddr(rm_raddr), .rm_rdata(rm_rdata)
     );
 
     // ---------------- frame / response logic (single driver for regs) ----------------
     reg [7:0]  f_cmd, f_len, f_pl [0:15], f_pcnt, f_crc;
     reg [1:0]  f_idx;
 
-    reg [7:0]  r_buf [0:19];
-    reg [4:0]  r_len, r_idx;
+    reg [7:0]  r_buf [0:63];
+    reg [6:0]  r_len, r_idx;
     reg        r_go, s_esc, q_push;
     reg [7:0]  r_crc, s_escb, q_byte;
 
@@ -308,6 +355,7 @@ module serial_top #(
             g_cfg_we  <= 1'b0;
             h_lram_we <= 1'b0;
             xd_go     <= 1'b0;
+            rv_go     <= 1'b0;
             h_areg_we <= 1'b0;
             p_go      <= 1'b0;
             g_ld_start<= 1'b0;
@@ -366,6 +414,18 @@ module serial_top #(
                         xd_cnt  <= {f_pl[4][4:0], f_pl[3]};
                         xd_go   <= 1'b1;
                         xd_pending <= 1'b1;
+                    end
+                    8'h39: begin                       // RVMA dst(2), cnt(2)
+                        rv_dst <= {f_pl[1][4:0], f_pl[0]};
+                        rv_cnt <= {f_pl[3][4:0], f_pl[2]};
+                        rv_go  <= 1'b1;
+                        rv_pending <= 1'b1;
+                    end
+                    8'h42: begin                       // LRDW addr(2), n
+                        dw_addr <= {f_pl[1][4:0], f_pl[0]};
+                        dw_n    <= {3'd0, f_pl[2][4:0]};
+                        dw_i    <= 5'd0;
+                        dw_pending <= 1'b1;
                     end
                     8'h3A: begin                       // AWR addr_lo, addr_hi, byte
                         h_areg_addr <= {f_pl[1][1:0], f_pl[0]};
@@ -532,6 +592,38 @@ module serial_top #(
                 r_buf[5] <= pa_cyc[31:24];
                 r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
                 w_run <= 1'b0;
+            end
+            // ---- reverse DMA completion ----
+            if (rv_pending && rv_fin) begin
+                rv_pending <= 1'b0;
+                r_buf[0] <= 8'hB9; r_buf[1] <= 8'd2;
+                r_buf[2] <= rv_cnt[7:0]; r_buf[3] <= {3'd0, rv_cnt[12:8]};
+                r_len <= 5'd4; r_go <= 1'b1; r_idx <= 5'd0;
+            end
+            // ---- multi-word read: fill the frame straight out of the RAM ----
+            if (dw_pending) begin
+                if (dw_st == 2'd0) begin
+                    h_lram_raddr <= dw_addr + {8'd0, dw_i};
+                    dw_st <= 2'd1;
+                end else if (dw_st == 2'd1) begin
+                    dw_st <= 2'd2;              // registered read lands here
+                end else begin
+                    r_buf[{dw_i, 2'b00} + 5'd2] <= lram_q[7:0];
+                    r_buf[{dw_i, 2'b00} + 5'd3] <= lram_q[15:8];
+                    r_buf[{dw_i, 2'b00} + 5'd4] <= lram_q[23:16];
+                    r_buf[{dw_i, 2'b00} + 5'd5] <= lram_q[31:24];
+                    if (dw_i + 5'd1 >= dw_n) begin
+                        r_buf[0] <= 8'hC2;
+                        r_buf[1] <= {dw_n, 2'b00};
+                        r_len    <= {dw_n, 2'b00} + 7'd2;
+                        r_go     <= 1'b1; r_idx <= 7'd0;
+                        dw_pending <= 1'b0; dw_i <= 5'd0; dw_st <= 2'd0;
+                    end else begin
+                        dw_i <= dw_i + 5'd1;
+                        h_lram_raddr <= dw_addr + {8'd0, dw_i} + 13'd1;
+                        dw_st <= 2'd1;
+                    end
+                end
             end
             if (xd_pending && xd_fin) begin
                 xd_pending <= 1'b0;

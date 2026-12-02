@@ -91,7 +91,23 @@
 
 单测在仿真里跑（`tb/xdma_tb.v`，`XDMA TB PASS`），不是只看板上结果。
 
-### 8x8 数字模型的第一层，已经在板上从片上 RAM 跑通
+### 8x8 数字模型整批跑通：判定与浮点 100% 一致
+
+`host/ramdigits.py`：32 张真实数字、三层（64->32、32->10 两次）、权重与激活全部先写进片上 RAM，
+每个 tile 用两条 XDMA 重填，结果用反向 DMA 打回 RAM 再 bulk 读回：
+
+```
+batch of 32 digits, all data from on-chip RAM
+  board acc: exit-head 96.9%  full 96.9%
+  float ref: exit-head 96.9%  full 96.9%
+  agree with float: 100.0%
+  engine cycles 15360 = 0.307 ms ; wall 10.14 s
+```
+
+引擎 0.307 ms，墙钟 10.1 s —— 差的还是串口（每批要重灌权重与激活，另加结果读回）。
+这正是下一步要消掉的：把权重常驻多次复用，并把批量做大。
+
+### 第一层的单独对拍（工具链自检）
 
 `host/ramgemm.py` 把 $64    imes32$ 的权重和 $32    imes64$ 的激活先写进 32 KB 片上 RAM，
 之后每个 tile 只发两条 XDMA，再 GEMM，再读回：
