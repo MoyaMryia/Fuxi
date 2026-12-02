@@ -145,6 +145,12 @@ class Link:
         c, p = self.xfer(0x3A, bytes([addr & 0xFF, (addr >> 8) & 0x3, byte & 0xFF]))
         assert c == 0xBA, hex(c)
 
+    def xdma(self, kind, src, cnt):
+        c, p = self.xfer(0x3B, bytes([kind & 1, src & 0xFF, (src >> 8) & 0x1F,
+                                      cnt & 0xFF, (cnt >> 8) & 0x1F]))
+        assert c == 0xBB, hex(c)
+        return int.from_bytes(p, "little")
+
     def pgo(self, count, gap):
         c, p = self.xfer(0x3D, bytes([count & 0xFF, (count >> 8) & 0xF,
                                       gap & 0xFF, (gap >> 8) & 0xFF]))

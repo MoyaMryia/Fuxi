@@ -102,22 +102,39 @@ module serial_top #(
     reg        disp, w_run, busy_d, g_wait, g_ld_pending, g_ld_seen;
     reg [15:0] g_bdelay;                // stream B joins after this many waves
 
-    // ---------------- on-chip launch RAM (16 KB) ----------------
+    // ---------------- on-chip DMA: lram -> engine memories ----------------
+    // kind 0 = wmem (32 x 64 bit), kind 1 = amem (32 x 8 bytes).  Two lram words
+    // (8 bytes) per target word, so a tile refill costs a few hundred cycles and
+    // no link traffic at all.
+    reg        xd_go, xd_kind, xd_busy, xd_fin, xd_pending;
+    reg [12:0] xd_src, xd_cnt, xd_i, xd_raddr;
+    reg [1:0]  xd_st;
+    reg [31:0] xd_lo;
+    reg        xd_x_we;
+    reg [7:0]  xd_x_addr;
+    reg [63:0] xd_x_din;
+    wire       eng_w_we = g_w_we | (xd_x_we & ~xd_kind);
+    wire       eng_a_we = g_a_we | (xd_x_we &  xd_kind);
+    wire [4:0] eng_w_addr = xd_x_we ? xd_x_addr[4:0] : g_w_addr[4:0];
+    wire [7:0] eng_a_word = xd_x_we ? xd_x_addr     : g_a_word;
+    wire [63:0] eng_din = xd_x_we ? xd_x_din : (xd_kind ? g_a_din : g_w_din);
+
+    // ---------------- on-chip launch RAM (32 KB) ----------------
     // Descriptors + per-launch log live here so arrivals never touch the UART:
     // a 921600-baud link tops out around 5k launches/s, the array does ~800k/s.
-    reg  [31:0] lram [0:4095];
+    reg  [31:0] lram [0:8191];
     reg  [31:0] lram_q;
     wire        lram_we;
-    wire [11:0] lram_waddr, lram_raddr;
+    wire [12:0] lram_waddr, lram_raddr;
     wire [31:0] lram_wdata;
     reg         h_lram_we;
-    reg  [11:0] h_lram_waddr, h_lram_raddr;
+    reg  [12:0] h_lram_waddr, h_lram_raddr;
     reg  [31:0] h_lram_wdata;
     wire        p_lram_we;
-    wire [11:0] p_lram_waddr, p_lram_raddr;
+    wire [12:0] p_lram_waddr, p_lram_raddr;
     wire [31:0] p_lram_wdata;
     reg         rd_pending, rd_p2;
-    reg  [11:0] rd_addr;
+    reg  [12:0] rd_addr;
     reg  [7:0]  areg [0:1023];
     reg         h_areg_we;
     reg  [9:0]  h_areg_addr;
@@ -141,11 +158,52 @@ module serial_top #(
     assign lram_we    = p_lram_we | h_lram_we;
     assign lram_waddr = p_lram_we ? p_lram_waddr : h_lram_waddr;
     assign lram_wdata = p_lram_we ? p_lram_wdata : h_lram_wdata;
-    assign lram_raddr = p_busy     ? p_lram_raddr : h_lram_raddr;
+    assign lram_raddr = p_busy  ? p_lram_raddr
+                      : xd_busy ? xd_raddr
+                      : h_lram_raddr;
 
     always @(posedge clk) begin
         if (lram_we) lram[lram_waddr] <= lram_wdata;
         lram_q <= lram[lram_raddr];
+    end
+
+    always @(posedge clk) begin
+        if (rst) begin
+            xd_st <= 2'd0; xd_busy <= 1'b0; xd_fin <= 1'b0;
+            xd_i <= 13'd0; xd_lo <= 32'd0; xd_x_we <= 1'b0;
+        end else begin
+            xd_fin <= 1'b0;
+            xd_x_we <= 1'b0;
+            case (xd_st)
+                2'd0: if (xd_go) begin
+                    xd_busy <= 1'b1; xd_i <= 13'd0; xd_st <= 2'd1;
+                end
+                2'd1: begin
+                    xd_raddr <= xd_src + {xd_i, 1'b0};
+                    xd_st <= 2'd2;
+                end
+                2'd2: begin
+                    xd_lo <= lram_q;
+                    xd_raddr <= xd_src + {xd_i, 1'b0} + 13'd1;
+                    xd_st <= 2'd3;
+                end
+                default: begin
+                    if (xd_kind == 1'b0) begin
+                        xd_x_we   <= 1'b1;
+                        xd_x_addr <= xd_i[7:0];
+                        xd_x_din  <= {lram_q, xd_lo};
+                    end else begin
+                        xd_x_we   <= 1'b1;
+                        xd_x_addr <= xd_i[7:0];
+                        xd_x_din  <= {lram_q, xd_lo};
+                    end
+                    xd_i <= xd_i + 13'd1;
+                    if (xd_i + 13'd1 >= xd_cnt) begin
+                        xd_busy <= 1'b0; xd_fin <= 1'b1; xd_st <= 2'd0;
+                    end else xd_st <= 2'd1;
+                end
+            endcase
+        end
     end
 
     launch_pump #(.AW(12), .QD(4)) u_pump (
@@ -209,8 +267,8 @@ module serial_top #(
 
     gemm_eng #(.NROW(32), .KD(32)) u_gemm (
         .clk(clk), .rst(rst),
-        .w_we(g_w_we), .w_addr(g_w_addr), .w_din(g_w_din),
-        .a_we(g_a_we), .a_word(g_a_word), .a_din(g_a_din),
+        .w_we(eng_w_we), .w_addr(eng_w_addr), .w_din(eng_din),
+        .a_we(eng_a_we), .a_word(eng_a_word), .a_din(eng_din),
         .start(g_start), .n(g_n), .kd(g_kd), .width(g_w),
         .busy(), .done(g_done), .cycles(g_cyc), .macs(g_macs),
         .r_base(g_rbase), .r_dout4(g_rd4)
@@ -247,6 +305,7 @@ module serial_top #(
             g_wset_we <= 1'b0;
             g_cfg_we  <= 1'b0;
             h_lram_we <= 1'b0;
+            xd_go     <= 1'b0;
             h_areg_we <= 1'b0;
             p_go      <= 1'b0;
             g_ld_start<= 1'b0;
@@ -298,6 +357,13 @@ module serial_top #(
                         r_buf[5] <= regs[f_pl[0][3:0]][23:16];
                         r_buf[6] <= regs[f_pl[0][3:0]][31:24];
                         r_len <= 5'd7; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h3B: begin                       // XDMA kind, src(2), cnt(2)
+                        xd_kind <= f_pl[0][0];
+                        xd_src  <= {f_pl[2][4:0], f_pl[1]};
+                        xd_cnt  <= {f_pl[4][4:0], f_pl[3]};
+                        xd_go   <= 1'b1;
+                        xd_pending <= 1'b1;
                     end
                     8'h3A: begin                       // AWR addr_lo, addr_hi, byte
                         h_areg_addr <= {f_pl[1][1:0], f_pl[0]};
@@ -464,6 +530,12 @@ module serial_top #(
                 r_buf[5] <= pa_cyc[31:24];
                 r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
                 w_run <= 1'b0;
+            end
+            if (xd_pending && xd_fin) begin
+                xd_pending <= 1'b0;
+                r_buf[0] <= 8'hBB; r_buf[1] <= 8'd2;
+                r_buf[2] <= xd_cnt[7:0]; r_buf[3] <= {3'd0, xd_cnt[12:8]};
+                r_len <= 5'd4; r_go <= 1'b1; r_idx <= 5'd0;
             end
             if (rd_pending) begin
                 rd_pending <= 1'b0; rd_p2 <= 1'b1;
