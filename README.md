@@ -76,8 +76,8 @@ B 流晚进场（`b_delay`，板上实测）：`T = fill + max(wA, d+wB)·K + (d
 
 | 项 | 值 |
 | --- | --- |
-| LUT | 10236 / 19600（52.2%） |
-| FF | 2927 / 19600 |
+| LUT | 9207 / 19600（47.0%） |
+| FF | 2924 / 19600 |
 | DSP | 14 / 29 |
 | 主频 | 50 MHz |
 
@@ -98,6 +98,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | `docs/cgra-mapping/README.md` | 成本模型、判据与记录索引 |
 | `reports/2026-12-02-cgra-mapping-bench/RESULTS.md` | 实测数据与平台参数 |
 | `reports/2026-12-02-late-join-and-queue/RESULTS.md` | 晚进场与队列回放 |
+| `reports/2026-12-02-config-load-coverage/RESULTS.md` | 上下文装载：定时对、数据不全（已修） |
 | `reports/2026-12-02-four-gaps/RESULTS.md` | 出口头、权重流量、换入与真实 K |
 | `reports/2026-12-02-mnist-early-exit/RESULTS.md` | 真实 MNIST 早退实测 |
 | `reports/2026-12-02-board-digits/RESULTS.md` | 板端 int8 数字识别，权重真实加载 |

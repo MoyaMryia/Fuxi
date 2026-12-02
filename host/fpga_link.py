@@ -360,6 +360,7 @@ def diagram(port, baud, k=100):
     print(f"model agreement: {agree}/{total}")
 
 
+
 def cfg(port, baud, k=100):
     """Context-load cost vs config bandwidth: R = ceil(PEs / words_per_cycle)."""
     lk = Link(port, baud)

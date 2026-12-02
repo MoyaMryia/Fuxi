@@ -143,16 +143,13 @@ module pe_array #(
                 ld_ctx_r <= ld_ctx;
                 ld_bw_r  <= (ld_bw == 5'd0) ? 5'd1 : ld_bw;
             end else if (ld_busy) begin
+                // every cycle writes ld_bw words: word i of the step gets lfsr+i.
+                // Coverage is checked by tb/cfg_load_tb.v at bw = 1/2/4/8/16.
                 ld_cycles <= ld_cycles + 32'd1;
-                ld_cnt    <= ld_cnt + {27'd0, ld_bw_r};
-                if ((ld_cnt + 32'd0) < CFG_WORDS)
-                    cfg[ld_ctx_r*CFG_WORDS + ld_cnt[8:0]] <= lfsr;
-                if ((ld_bw_r >= 5'd2) && (ld_cnt + 32'd1) < CFG_WORDS)
-                    cfg[ld_ctx_r*CFG_WORDS + ld_cnt[8:0] + 9'd1] <= lfsr + 8'd1;
-                if ((ld_bw_r >= 5'd4) && (ld_cnt + 32'd2) < CFG_WORDS)
-                    cfg[ld_ctx_r*CFG_WORDS + ld_cnt[8:0] + 9'd2] <= lfsr + 8'd2;
-                if ((ld_bw_r >= 5'd4) && (ld_cnt + 32'd3) < CFG_WORDS)
-                    cfg[ld_ctx_r*CFG_WORDS + ld_cnt[8:0] + 9'd3] <= lfsr + 8'd3;
+                for (lk = 0; lk < 16; lk = lk + 1)
+                    if ((lk < ld_bw_r) && (ld_cnt + lk[31:0] < CFG_WORDS))
+                        cfg[ld_ctx_r*CFG_WORDS + ((ld_cnt + lk) & (CFG_WORDS-1))] <= lfsr + lk;
+                ld_cnt <= ld_cnt + {27'd0, ld_bw_r};
                 if (ld_cnt + {27'd0, ld_bw_r} >= CFG_WORDS) ld_busy <= 1'b0;
             end
         end
