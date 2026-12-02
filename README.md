@@ -102,6 +102,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | `reports/2026-12-02-ucode-area/RESULTS.md` | 微码进不了 BRAM：端口数不够，不是容量不够 |
 | `reports/2026-12-02-concurrent-p99/RESULTS.md` | 两批共驻的收益分布（真实退出计数） |
 | `reports/2026-12-02-realtrace-packing/RESULTS.md` | 真实轨迹上的打包判决：15–19% 批次亏损 |
+| `reports/2026-12-02-core-vs-host/RESULTS.md` | 口径：核的拍数 vs 串口墙钟，两列分开报 |
 | `reports/2026-12-02-memfed-pump/RESULTS.md` | 片上 RAM 喂阵列：84.9 万次发射/秒（串口的 150–2130 倍） |
 | `reports/2026-12-02-k-tiling/RESULTS.md` | 784 层整层驻留：器件实测可放 128 KB，整层 98 KB 装得下 |
 | `reports/2026-12-02-four-gaps/RESULTS.md` | 出口头、权重流量、换入与真实 K |
