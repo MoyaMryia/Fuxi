@@ -24,6 +24,9 @@ module pump_tb;
     reg         arr_busy = 0;
     reg  [31:0] arr_cyc = 0, left = 0;
 
+    wire        act_en;
+    wire [9:0]  act_addr;
+    wire [7:0]  act_byte = 8'h5A;
     wire        busy, done;
     wire [31:0] launches, sum_wait, max_wait, total_cycles, stalls;
 
@@ -33,6 +36,7 @@ module pump_tb;
         .ram_raddr(ram_raddr), .ram_rdata(ram_rdata),
         .arr_start(arr_start), .arr_n(arr_n), .arr_k(arr_k), .arr_w(arr_w),
         .arr_mode(arr_mode), .arr_busy(arr_busy), .arr_cyc(arr_cyc),
+        .act_en(act_en), .act_addr(act_addr), .act_byte(act_byte),
         .busy(busy), .done(done), .launches(launches), .sum_wait(sum_wait),
         .max_wait(max_wait), .total_cycles(total_cycles), .stalls(stalls));
 

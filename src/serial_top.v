@@ -118,10 +118,22 @@ module serial_top #(
     wire [31:0] p_lram_wdata;
     reg         rd_pending, rd_p2;
     reg  [11:0] rd_addr;
+    reg  [7:0]  areg [0:1023];
+    reg         h_areg_we;
+    reg  [9:0]  h_areg_addr;
+    reg  [7:0]  h_areg_data;
+    wire [9:0]  p_act_addr;
+    wire        p_act_en;
+    reg  [7:0]  areg_q;
+    always @(posedge clk) begin
+        if (h_areg_we) areg[h_areg_addr] <= h_areg_data;
+        areg_q <= areg[p_act_addr];
+    end
     wire        p_busy, p_done, p_start;
     wire [31:0] p_n, p_k, p_launches, p_sum_wait, p_max_wait, p_total, p_stalls;
     wire [5:0]  p_w;
     wire        p_mode;
+    reg        pa_busy_d;
     reg  [11:0] p_count;
     reg  [15:0] p_gap;
     reg         p_go;
@@ -142,6 +154,7 @@ module serial_top #(
         .ram_raddr(p_lram_raddr), .ram_rdata(lram_q),
         .arr_start(p_start), .arr_n(p_n), .arr_k(p_k), .arr_w(p_w), .arr_mode(p_mode),
         .arr_busy(pa_busy), .arr_cyc(pa_cyc),
+        .act_en(p_act_en), .act_addr(p_act_addr), .act_byte(areg_q),
         .busy(p_busy), .done(p_done), .launches(p_launches), .sum_wait(p_sum_wait),
         .max_wait(p_max_wait), .total_cycles(p_total), .stalls(p_stalls)
     );
@@ -177,6 +190,7 @@ module serial_top #(
         .k_b(regs[13]),
         .b_delay(g_bdelay),
         .width(arr_w),
+        .act_en(p_act_en), .act_data(areg_q),
         .rows(regs[9][4:0]),
         .busy(pa_busy),
         .done(),
@@ -233,6 +247,7 @@ module serial_top #(
             g_wset_we <= 1'b0;
             g_cfg_we  <= 1'b0;
             h_lram_we <= 1'b0;
+            h_areg_we <= 1'b0;
             p_go      <= 1'b0;
             g_ld_start<= 1'b0;
             g_a_we    <= 1'b0;
@@ -283,6 +298,13 @@ module serial_top #(
                         r_buf[5] <= regs[f_pl[0][3:0]][23:16];
                         r_buf[6] <= regs[f_pl[0][3:0]][31:24];
                         r_len <= 5'd7; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h3A: begin                       // AWR addr_lo, addr_hi, byte
+                        h_areg_addr <= {f_pl[1][1:0], f_pl[0]};
+                        h_areg_data <= f_pl[2];
+                        h_areg_we   <= 1'b1;
+                        r_buf[0] <= 8'hBA; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
                     end
                     8'h3C: begin                       // LWR addr_lo, addr_hi, b0..b3
                         h_lram_waddr <= {f_pl[1][3:0], f_pl[0]};
@@ -416,6 +438,17 @@ module serial_top #(
             end
 
             // ---- RUN bookkeeping: start pulse, wait for done, then answer ----
+            // status registers follow the array whoever launched it (host or pump)
+            pa_busy_d <= pa_busy;
+            if (!pa_busy) begin          // level, so the value latched by the
+                                          // array one cycle after 'done' is picked up
+                regs[4]  <= pa_cyc;
+                regs[5]  <= pa_acc;
+                regs[7]  <= pa_remaps;
+                regs[8]  <= pa_rcfg;
+                regs[10] <= pa_macs;
+                regs[15] <= pa_fill;
+            end
             if (w_run && busy_d && !pa_busy) begin
                 regs[3][1] <= 1'b1;
                 regs[4]    <= pa_cyc;

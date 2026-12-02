@@ -31,6 +31,10 @@ module launch_pump #(
     output reg  [31:0]   ram_wdata,
     output reg  [AW-1:0] ram_raddr,
     input  wire [31:0]   ram_rdata,
+    // operand stream: one real activation byte per cycle
+    output reg           act_en,
+    output reg  [9:0]    act_addr,
+    input  wire [7:0]    act_byte,
     // array control
     output reg           arr_start,
     output reg  [31:0]   arr_n,
@@ -78,6 +82,7 @@ module launch_pump #(
     wire q_empty = (q_cnt == 3'd0);
 
     // one arrival per FETCH cycle, one dispatch when the array is free
+    reg [9:0] act_ptr;
     wire push = (ast == A_FETCH);
     wire pop  = (dst == D_IDLE) && armed && !q_empty && !arr_busy;
 
@@ -99,6 +104,7 @@ module launch_pump #(
             rd_ptr <= 12'd0; nleft <= 12'd0; gap_cnt <= 16'd0;
             q_head <= 2'd0; q_tail <= 2'd0; q_cnt <= 3'd0;
             armed <= 1'b0; seen_busy <= 1'b0; cur_t <= 32'd0; lt <= 32'd0;
+            act_en <= 1'b0; act_ptr <= 10'd0; act_addr <= 10'd0;
             log_ptr <= LOG_BASE[AW-1:0]; t0 <= 32'd0;
         end else begin
             ram_we    <= 1'b0;
@@ -146,7 +152,18 @@ module launch_pump #(
                     default: ;
                 endcase
 
-                // ---------------- DISPATCH / LOG ----------------
+                // ---------------- OPERAND STREAM ----------------
+            // One word per cycle out of the RAM region at 1024, restarting at
+            // every launch, so the mesh is fed real data instead of the LFSR.
+            if (dst == D_RUN && arr_busy) begin
+                act_en   <= 1'b1;
+                act_addr <= act_ptr;
+                act_ptr  <= act_ptr + 10'd1;
+            end else begin
+                act_en    <= 1'b0;
+            end
+
+            // ---------------- DISPATCH / LOG ----------------
                 case (dst)
                     D_IDLE: if (pop && !push) begin
                         arr_n     <= q_n[q_head];
@@ -157,6 +174,7 @@ module launch_pump #(
                         lt        <= tick;
                         arr_start <= 1'b1;
                         seen_busy <= 1'b0;
+                        act_ptr   <= 10'd0;
                         dst       <= D_RUN;
                     end
                     D_RUN: begin

@@ -42,6 +42,8 @@ module pe_array #(
     input  wire [5:0]  width,          // total lanes in use
     input  wire [5:0]  w_a,            // lanes assigned to stream A
     input  wire [4:0]  rows,
+    input  wire        act_en,          // 1 = operands come from the on-chip RAM
+    input  wire [7:0]  act_data,        // one real byte per cycle
     output reg         busy,
     output reg         done,
     output reg  [31:0] cyc_out,
@@ -120,7 +122,7 @@ module pe_array #(
         for (mi = 0; mi < AW; mi = mi + 1) begin
             for (mj = 0; mj < AH; mj = mj + 1) begin
                 if (mi == 0 && mj == 0)
-                    mesh[0] <= lfsr;
+                    mesh[0] <= act_en ? act_data : lfsr;
                 else if (mi == 0)
                     mesh[mi*AH+mj] <= mesh[mi*AH + (mj-1)];
                 else

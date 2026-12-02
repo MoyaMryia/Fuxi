@@ -137,6 +137,14 @@ class Link:
                          + int(word).to_bytes(4, "little"))
         assert c == 0xBC, hex(c)
 
+    def wreg(self, pe, byte):
+        c, p = self.xfer(0x34, bytes([pe & 0xFF, byte & 0xFF]))
+        assert c == 0xB4, hex(c)
+
+    def awr(self, addr, byte):
+        c, p = self.xfer(0x3A, bytes([addr & 0xFF, (addr >> 8) & 0x3, byte & 0xFF]))
+        assert c == 0xBA, hex(c)
+
     def pgo(self, count, gap):
         c, p = self.xfer(0x3D, bytes([count & 0xFF, (count >> 8) & 0xF,
                                       gap & 0xFF, (gap >> 8) & 0xFF]))
