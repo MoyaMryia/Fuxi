@@ -102,13 +102,64 @@ module serial_top #(
     reg        disp, w_run, busy_d, g_wait, g_ld_pending, g_ld_seen;
     reg [15:0] g_bdelay;                // stream B joins after this many waves
 
+    // ---------------- on-chip launch RAM (16 KB) ----------------
+    // Descriptors + per-launch log live here so arrivals never touch the UART:
+    // a 921600-baud link tops out around 5k launches/s, the array does ~800k/s.
+    reg  [31:0] lram [0:4095];
+    reg  [31:0] lram_q;
+    wire        lram_we;
+    wire [11:0] lram_waddr, lram_raddr;
+    wire [31:0] lram_wdata;
+    reg         h_lram_we;
+    reg  [11:0] h_lram_waddr, h_lram_raddr;
+    reg  [31:0] h_lram_wdata;
+    wire        p_lram_we;
+    wire [11:0] p_lram_waddr, p_lram_raddr;
+    wire [31:0] p_lram_wdata;
+    reg         rd_pending, rd_p2;
+    reg  [11:0] rd_addr;
+    wire        p_busy, p_done, p_start;
+    wire [31:0] p_n, p_k, p_launches, p_sum_wait, p_max_wait, p_total, p_stalls;
+    wire [5:0]  p_w;
+    wire        p_mode;
+    reg  [11:0] p_count;
+    reg  [15:0] p_gap;
+    reg         p_go;
+
+    assign lram_we    = p_lram_we | h_lram_we;
+    assign lram_waddr = p_lram_we ? p_lram_waddr : h_lram_waddr;
+    assign lram_wdata = p_lram_we ? p_lram_wdata : h_lram_wdata;
+    assign lram_raddr = p_busy     ? p_lram_raddr : h_lram_raddr;
+
+    always @(posedge clk) begin
+        if (lram_we) lram[lram_waddr] <= lram_wdata;
+        lram_q <= lram[lram_raddr];
+    end
+
+    launch_pump #(.AW(12), .QD(4)) u_pump (
+        .clk(clk), .rst(rst), .start(p_go), .count(p_count), .gap(p_gap),
+        .ram_we(p_lram_we), .ram_waddr(p_lram_waddr), .ram_wdata(p_lram_wdata),
+        .ram_raddr(p_lram_raddr), .ram_rdata(lram_q),
+        .arr_start(p_start), .arr_n(p_n), .arr_k(p_k), .arr_w(p_w), .arr_mode(p_mode),
+        .arr_busy(pa_busy), .arr_cyc(pa_cyc),
+        .busy(p_busy), .done(p_done), .launches(p_launches), .sum_wait(p_sum_wait),
+        .max_wait(p_max_wait), .total_cycles(p_total), .stalls(p_stalls)
+    );
+
+    // the pump owns the array while it runs, otherwise the host drives it
+    wire        arr_start = run_pulse | p_start;
+    wire [31:0] arr_n     = p_busy ? p_n : regs[1];
+    wire [31:0] arr_k     = p_busy ? p_k : regs[2];
+    wire [5:0]  arr_w     = p_busy ? p_w : regs[6][5:0];
+    wire        arr_mode  = p_busy ? p_mode : regs[0][1];
+
     // ---------------- PE array (w x h, measured config cost) ----------------
     reg         run_pulse;
 
     pe_array #(.AW(16), .AH(16), .CFG_CLKS(4)) u_pe (
         .clk(clk), .rst(rst),
-        .start(run_pulse),
-        .mode(regs[0][1]),
+        .start(arr_start),
+        .mode(arr_mode),
         .remap_en(regs[0][2]),
         .refill(regs[14][0]),
         .wset_we(g_wset_we),
@@ -119,13 +170,13 @@ module serial_top #(
         .ld_busy(g_ld_busy), .ld_cycles(g_ld_cycles), .ctx_sel(regs[14][1]),
         .ctx_words(g_ctx_words),
         .dual(regs[0][3]),
-        .n(regs[1]),
+        .n(arr_n),
         .n_b(regs[11]),
         .w_a(regs[12][5:0]),
-        .k(regs[2]),
+        .k(arr_k),
         .k_b(regs[13]),
         .b_delay(g_bdelay),
-        .width(regs[6][5:0]),
+        .width(arr_w),
         .rows(regs[9][4:0]),
         .busy(pa_busy),
         .done(),
@@ -181,6 +232,8 @@ module serial_top #(
             g_w_we    <= 1'b0;
             g_wset_we <= 1'b0;
             g_cfg_we  <= 1'b0;
+            h_lram_we <= 1'b0;
+            p_go      <= 1'b0;
             g_ld_start<= 1'b0;
             g_a_we    <= 1'b0;
             g_start   <= 1'b0;
@@ -230,6 +283,37 @@ module serial_top #(
                         r_buf[5] <= regs[f_pl[0][3:0]][23:16];
                         r_buf[6] <= regs[f_pl[0][3:0]][31:24];
                         r_len <= 5'd7; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h3C: begin                       // LWR addr_lo, addr_hi, b0..b3
+                        h_lram_waddr <= {f_pl[1][3:0], f_pl[0]};
+                        h_lram_wdata <= {f_pl[5], f_pl[4], f_pl[3], f_pl[2]};
+                        h_lram_we    <= 1'b1;
+                        r_buf[0] <= 8'hBC; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h3D: begin                       // PGO count(2), gap(2)
+                        p_count <= {f_pl[1][3:0], f_pl[0]};
+                        p_gap   <= {f_pl[3], f_pl[2]};
+                        p_go    <= 1'b1;
+                        r_buf[0] <= 8'hBD; r_buf[1] <= 8'd1; r_buf[2] <= f_pl[0];
+                        r_len <= 5'd3; r_go <= 1'b1; r_idx <= 5'd0;
+                    end
+                    8'h3E: begin                       // LRD addr_lo, addr_hi
+                        rd_addr    <= {f_pl[1][3:0], f_pl[0]};
+                        h_lram_raddr <= {f_pl[1][3:0], f_pl[0]};
+                        rd_pending <= 1'b1;
+                    end
+                    8'h3F: begin                       // LSTAT -> launches,max_wait,total,stalls
+                        r_buf[0] <= 8'hBF; r_buf[1] <= 8'd16;
+                        r_buf[2] <= p_launches[7:0];   r_buf[3] <= p_launches[15:8];
+                        r_buf[4] <= p_launches[23:16]; r_buf[5] <= p_launches[31:24];
+                        r_buf[6] <= p_max_wait[7:0];   r_buf[7] <= p_max_wait[15:8];
+                        r_buf[8] <= p_max_wait[23:16]; r_buf[9] <= p_max_wait[31:24];
+                        r_buf[10] <= p_total[7:0];     r_buf[11] <= p_total[15:8];
+                        r_buf[12] <= p_total[23:16];   r_buf[13] <= p_total[31:24];
+                        r_buf[14] <= p_stalls[7:0];    r_buf[15] <= p_stalls[15:8];
+                        r_buf[16] <= p_stalls[23:16];  r_buf[17] <= p_stalls[31:24];
+                        r_len <= 5'd18; r_go <= 1'b1; r_idx <= 5'd0;
                     end
                     8'h35: begin                        // CFGWR ctx, addr_lo, addr_hi, byte
                         g_cfg_addr <= {f_pl[2][2:0], f_pl[1]};
@@ -347,6 +431,16 @@ module serial_top #(
                 r_buf[5] <= pa_cyc[31:24];
                 r_len <= 5'd6; r_go <= 1'b1; r_idx <= 5'd0;
                 w_run <= 1'b0;
+            end
+            if (rd_pending) begin
+                rd_pending <= 1'b0; rd_p2 <= 1'b1;
+            end else if (rd_p2) begin
+                r_buf[0] <= 8'hBE; r_buf[1] <= 8'd6;
+                r_buf[2] <= rd_addr[7:0]; r_buf[3] <= {4'd0, rd_addr[11:8]};
+                r_buf[4] <= lram_q[7:0];  r_buf[5] <= lram_q[15:8];
+                r_buf[6] <= lram_q[23:16]; r_buf[7] <= lram_q[31:24];
+                r_len <= 5'd8; r_go <= 1'b1; r_idx <= 5'd0;
+                rd_p2 <= 1'b0;
             end
             if (g_ld_busy) g_ld_seen <= 1'b1;
             if (g_ld_pending && g_ld_seen && !g_ld_busy) begin

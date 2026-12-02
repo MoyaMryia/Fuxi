@@ -131,6 +131,28 @@ class Link:
         c, p = self.xfer(0x35, bytes([ctx, addr & 0xFF, (addr >> 8) & 0x7, byte]))
         assert c == 0xB5, hex(c)
 
+    # ---- on-chip launch RAM / pump ----
+    def lwr(self, addr, word):
+        c, p = self.xfer(0x3C, bytes([addr & 0xFF, (addr >> 8) & 0xF])
+                         + int(word).to_bytes(4, "little"))
+        assert c == 0xBC, hex(c)
+
+    def pgo(self, count, gap):
+        c, p = self.xfer(0x3D, bytes([count & 0xFF, (count >> 8) & 0xF,
+                                      gap & 0xFF, (gap >> 8) & 0xFF]))
+        assert c == 0xBD, hex(c)
+
+    def lrd(self, addr):
+        c, p = self.xfer(0x3E, bytes([addr & 0xFF, (addr >> 8) & 0xF]))
+        assert c == 0xBE, hex(c)
+        return int.from_bytes(p[2:6], "little")
+
+    def lstat(self):
+        c, p = self.xfer(0x3F)
+        assert c == 0xBF, hex(c)
+        v = [int.from_bytes(p[i*4:(i+1)*4], "little") for i in range(4)]
+        return dict(launches=v[0], max_wait=v[1], total=v[2], stalls=v[3])
+
     def cfgload(self, bw, ctx=0):
         c, p = self.xfer(0x36, bytes([bw, ctx]))
         assert c == 0xA3, hex(c)
