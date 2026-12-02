@@ -162,6 +162,12 @@ class Link:
         assert c == 0xC2, hex(c)
         return [int.from_bytes(p[4*i:4*i+4], "little") for i in range(n)]
 
+    def cstat(self):
+        c, p = self.xfer(0x43)
+        assert c == 0xC3, hex(c)
+        v = [int.from_bytes(p[i*4:(i+1)*4], "little") for i in range(4)]
+        return dict(core_cycles=v[0], bytes_in=v[1], bytes_out=v[2], ops=v[3])
+
     def pgo(self, count, gap):
         c, p = self.xfer(0x3D, bytes([count & 0xFF, (count >> 8) & 0xF,
                                       gap & 0xFF, (gap >> 8) & 0xFF]))

@@ -103,6 +103,25 @@ module serial_top #(
     reg        rv_pending;
     reg [15:0] g_bdelay;                // stream B joins after this many waves
 
+    // ---------------- core accounting ----------------
+    // Measurement boundary: cycles the core is doing something, plus the bytes it
+    // moved between the array and its own RAM.  UART time is not here and never
+    // should be -- the link is an interactor, not the machine.
+    reg [31:0] core_cyc, mem_in, mem_out, ops;
+    wire core_active = p_busy | pa_busy | xd_busy | rv_busy | g_start_busy;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            core_cyc <= 32'd0; mem_in <= 32'd0; mem_out <= 32'd0; ops <= 32'd0;
+        end else begin
+            if (core_active) core_cyc <= core_cyc + 32'd1;
+            if (xd_x_we)  mem_in  <= mem_in  + 32'd8;
+            if (rv_w_we)  mem_out <= mem_out + 32'd4;
+            if (p_act_en) mem_in  <= mem_in  + 32'd1;
+            if (g_start)  ops     <= ops     + 32'd1;
+        end
+    end
+
     // ---------------- reverse DMA: rmem -> lram ----------------
     reg        rv_go, rv_busy, rv_fin;
     reg        rv_w_we;
@@ -151,11 +170,12 @@ module serial_top #(
     reg        xd_x_we;
     reg [7:0]  xd_x_addr;
     reg [63:0] xd_x_din;
-    wire       eng_w_we = g_w_we | (xd_x_we & ~xd_kind);
-    wire       eng_a_we = g_a_we | (xd_x_we &  xd_kind);
+    wire       eng_w_we   = g_w_we | (xd_x_we & ~xd_kind);
+    wire       eng_a_we   = g_a_we | (xd_x_we &  xd_kind);
     wire [4:0] eng_w_addr = xd_x_we ? xd_x_addr[4:0] : g_w_addr[4:0];
     wire [7:0] eng_a_word = xd_x_we ? xd_x_addr     : g_a_word;
-    wire [63:0] eng_din = xd_x_we ? xd_x_din : (xd_kind ? g_a_din : g_w_din);
+    wire [63:0] eng_w_din = xd_x_we ? xd_x_din : g_w_din;
+    wire [63:0] eng_a_din = xd_x_we ? xd_x_din : g_a_din;
 
     // ---------------- on-chip launch RAM (32 KB) ----------------
     // Descriptors + per-launch log live here so arrivals never touch the UART:
@@ -189,10 +209,11 @@ module serial_top #(
         areg_q <= areg[p_act_addr];
     end
     wire        p_busy, p_done, p_start;
+    wire        g_start_busy;
     wire [31:0] p_n, p_k, p_launches, p_sum_wait, p_max_wait, p_total, p_stalls;
     wire [5:0]  p_w;
     wire        p_mode;
-    reg        pa_busy_d;
+    reg  [1:0]  pa_bd;
     reg  [11:0] p_count;
     reg  [15:0] p_gap;
     reg         p_go;
@@ -315,10 +336,10 @@ module serial_top #(
 
     gemm_eng #(.NROW(32), .KD(32)) u_gemm (
         .clk(clk), .rst(rst),
-        .w_we(eng_w_we), .w_addr(eng_w_addr), .w_din(eng_din),
-        .a_we(eng_a_we), .a_word(eng_a_word), .a_din(eng_din),
+        .w_we(eng_w_we), .w_addr(eng_w_addr), .w_din(eng_w_din),
+        .a_we(eng_a_we), .a_word(eng_a_word), .a_din(eng_a_din),
         .start(g_start), .n(g_n), .kd(g_kd), .width(g_w),
-        .busy(), .done(g_done), .cycles(g_cyc), .macs(g_macs),
+        .busy(g_start_busy), .done(g_done), .cycles(g_cyc), .macs(g_macs),
         .r_base(g_rbase), .r_dout4(g_rd4),
         .rm_raddr(rm_raddr), .rm_rdata(rm_rdata)
     );
@@ -420,6 +441,18 @@ module serial_top #(
                         rv_cnt <= {f_pl[3][4:0], f_pl[2]};
                         rv_go  <= 1'b1;
                         rv_pending <= 1'b1;
+                    end
+                    8'h43: begin                       // CSTAT -> core accounting
+                        r_buf[0] <= 8'hC3; r_buf[1] <= 8'd16;
+                        r_buf[2] <= core_cyc[7:0];   r_buf[3] <= core_cyc[15:8];
+                        r_buf[4] <= core_cyc[23:16]; r_buf[5] <= core_cyc[31:24];
+                        r_buf[6] <= mem_in[7:0];     r_buf[7] <= mem_in[15:8];
+                        r_buf[8] <= mem_in[23:16];   r_buf[9] <= mem_in[31:24];
+                        r_buf[10] <= mem_out[7:0];   r_buf[11] <= mem_out[15:8];
+                        r_buf[12] <= mem_out[23:16]; r_buf[13] <= mem_out[31:24];
+                        r_buf[14] <= ops[7:0];       r_buf[15] <= ops[15:8];
+                        r_buf[16] <= ops[23:16];     r_buf[17] <= ops[31:24];
+                        r_len <= 5'd18; r_go <= 1'b1; r_idx <= 7'd0;
                     end
                     8'h42: begin                       // LRDW addr(2), n
                         dw_addr <= {f_pl[1][4:0], f_pl[0]};
@@ -567,9 +600,8 @@ module serial_top #(
 
             // ---- RUN bookkeeping: start pulse, wait for done, then answer ----
             // status registers follow the array whoever launched it (host or pump)
-            pa_busy_d <= pa_busy;
-            if (!pa_busy) begin          // level, so the value latched by the
-                                          // array one cycle after 'done' is picked up
+            pa_bd <= {pa_bd[0], pa_busy};
+            if (pa_bd == 2'b10) begin    // one cycle after busy falls: acc_sum is fresh
                 regs[4]  <= pa_cyc;
                 regs[5]  <= pa_acc;
                 regs[7]  <= pa_remaps;
