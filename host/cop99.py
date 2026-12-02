@@ -52,6 +52,21 @@ def build_trace():
     print("trace ->", TRACE)
 
 
+def measure_k(lk, kd, n=8):
+    """Engine cycles per row for a layer of depth kd, built the way it must be:
+    ceil(kd/32) tiles of KD=32.  Returns K (cycles per row)."""
+    tiles = (kd + 31) // 32
+    cyc = 0
+    for t in range(tiles):
+        for k in range(32):
+            lk.wload(k, [ (t * 7 + k) & 0xFF ] * 8)
+        for r in range(32):
+            for wd in range(4):
+                lk.aload(r * 4 + wd, [ (r * 3 + wd) & 0xFF ] * 8)
+        cyc += lk.gemm(n, 32, 8)
+    return cyc / n, tiles
+
+
 def pct(a, p):
     a = sorted(a)
     return a[min(len(a) - 1, int(p * len(a)))]
@@ -78,6 +93,16 @@ def main():
     lk = Link(a.port, a.baud)
     lk.ping()
 
+    # ---------------- 0) the K of a real MNIST layer ----------------
+    print("=" * 70)
+    print("0) K per row, measured on the engine (KD=32 tiles, n=8)")
+    k_real = {}
+    for kd in (128, 784):
+        K, tiles = measure_k(lk, kd)
+        k_real[kd] = K
+        print(f"   kd={kd:>3} -> {tiles:>2} tiles -> K = {K:6.1f} cycles/row")
+    print()
+
     # ---------------- 1) two batches co-resident ----------------
     print("=" * 70)
     print("1) two batches arrive together: 8+8 lanes vs two full-width launches")
@@ -85,7 +110,7 @@ def main():
     exp1 = {}
     for thr, d in tr["trace"].items():
         n2 = d["n2"]
-        for K in (16, 40, 72):
+        for K in (16, 40, 72, int(k_real[128])):
             gains, zeros = [], 0
             for i in range(len(n2) - 1):
                 sep, con = measure(lk, n2[i], n2[i + 1], K, K)
@@ -107,7 +132,9 @@ def main():
     exp2 = {}
     for thr, d in tr["trace"].items():
         n2, n3 = d["n2"], d["n3"]
-        for K2, K3 in ((40, 40), (40, 72), (72, 40)):
+        for K2, K3 in ((40, 40), (40, 72), (72, 40),
+                       (int(k_real[128]), int(k_real[128])),
+                       (int(k_real[128]), int(k_real[784]))):
             gains = []
             for a2, a3 in zip(n2, n3):
                 sep, con = measure(lk, a2, a3, K2, K3)
@@ -123,7 +150,8 @@ def main():
     lk.close()
     with open(os.path.join(HERE, "..", "reports", "2026-12-02-concurrent-p99",
                            "measurements.json"), "w") as f:
-        json.dump({"exp1_two_batches": exp1, "exp2_packing": exp2}, f, indent=1)
+        json.dump({"K_measured": {str(k): v for k, v in k_real.items()},
+                   "exp1_two_batches": exp1, "exp2_packing": exp2}, f, indent=1)
     print("=" * 70)
     print("done")
 
