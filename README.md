@@ -102,6 +102,7 @@ tools/ci-local.sh all       # 依次运行全部阶段
 | `reports/2026-12-02-ucode-area/RESULTS.md` | 微码进不了 BRAM：端口数不够，不是容量不够 |
 | `reports/2026-12-02-concurrent-p99/RESULTS.md` | 两批共驻的收益分布（真实退出计数） |
 | `reports/2026-12-02-realtrace-packing/RESULTS.md` | 真实轨迹上的打包判决：15–19% 批次亏损 |
+| `reports/2026-12-02-k-tiling/RESULTS.md` | 784 层整层驻留：单列组 6 KB 可行，整层 98 KB 装不下 |
 | `reports/2026-12-02-four-gaps/RESULTS.md` | 出口头、权重流量、换入与真实 K |
 | `reports/2026-12-02-mnist-early-exit/RESULTS.md` | 真实 MNIST 早退实测 |
 | `reports/2026-12-02-board-digits/RESULTS.md` | 板端 int8 数字识别，权重真实加载 |
