@@ -108,7 +108,7 @@ module serial_top #(
     // no link traffic at all.
     reg        xd_go, xd_kind, xd_busy, xd_fin, xd_pending;
     reg [12:0] xd_src, xd_cnt, xd_i, xd_raddr;
-    reg [1:0]  xd_st;
+    reg [2:0]  xd_st;
     reg [31:0] xd_lo;
     reg        xd_x_we;
     reg [7:0]  xd_x_addr;
@@ -169,25 +169,27 @@ module serial_top #(
 
     always @(posedge clk) begin
         if (rst) begin
-            xd_st <= 2'd0; xd_busy <= 1'b0; xd_fin <= 1'b0;
+            xd_st <= 3'd0; xd_busy <= 1'b0; xd_fin <= 1'b0;
             xd_i <= 13'd0; xd_lo <= 32'd0; xd_x_we <= 1'b0;
         end else begin
             xd_fin <= 1'b0;
             xd_x_we <= 1'b0;
             case (xd_st)
-                2'd0: if (xd_go) begin
-                    xd_busy <= 1'b1; xd_i <= 13'd0; xd_st <= 2'd1;
+                3'd0: if (xd_go) begin
+                    xd_busy <= 1'b1; xd_i <= 13'd0; xd_st <= 3'd1;
                 end
-                2'd1: begin
+                3'd1: begin                       // put the address on the RAM port
                     xd_raddr <= xd_src + {xd_i, 1'b0};
-                    xd_st <= 2'd2;
+                    xd_st <= 3'd2;
                 end
-                2'd2: begin
-                    xd_lo <= lram_q;
+                3'd2: xd_st <= 3'd3;              // registered read lands at the end
+                3'd3: begin                       // keep word 0, fetch word 1
+                    xd_lo    <= lram_q;
                     xd_raddr <= xd_src + {xd_i, 1'b0} + 13'd1;
-                    xd_st <= 2'd3;
+                    xd_st    <= 3'd4;
                 end
-                default: begin
+                3'd4: xd_st <= 3'd5;              // registered read of word 1 lands
+                default: begin                    // 3'd4: lram_q is word 1 now
                     if (xd_kind == 1'b0) begin
                         xd_x_we   <= 1'b1;
                         xd_x_addr <= xd_i[7:0];
@@ -199,8 +201,8 @@ module serial_top #(
                     end
                     xd_i <= xd_i + 13'd1;
                     if (xd_i + 13'd1 >= xd_cnt) begin
-                        xd_busy <= 1'b0; xd_fin <= 1'b1; xd_st <= 2'd0;
-                    end else xd_st <= 2'd1;
+                        xd_busy <= 1'b0; xd_fin <= 1'b1; xd_st <= 3'd0;
+                    end else xd_st <= 3'd1;
                 end
             endcase
         end
